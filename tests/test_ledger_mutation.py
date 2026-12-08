@@ -67,9 +67,26 @@ class LedgerMutation(GuardEnv):
         self.assertEqual(ledger.operation(self.man()), "query")
 
     # ------------------------------------------------------------------ gates
-    def _mutation_at_implemented(self, op="mutation"):
+    def _mutation_at_implemented(self, op="mutation", rest=False):
+        """v0.6.0: unit-only / dev-mutation remain only for write units without a REST path in scope
+        (with the user's approved 'endpoint parity not applicable' deviation); REST write units need
+        validated:endpoint-parity (test_endpoint_parity.py)."""
         self.run_l("classify", "--operation", op, "--write-kind", "single-step", "--mechanism", "crud-mutation")
         self.put(phase="implemented")
+        if not rest:
+            self.put(unit={"kind": "function", "id": "fn:app_close"},
+                     invocation={"paths": [{"id": "P1", "entry": "event-consumer"}]},
+                     deviations=[{"id": "D1", "status": "approved",
+                                  "summary": "endpoint parity not applicable: event consumer, no REST entry"}])
+
+    def test_rest_write_endpoint_refuses_unit_only_and_dev_mutation(self):
+        self._mutation_at_implemented(rest=True)
+        for k in ("static", "unit-tests", "dev-mutation"):
+            self.ev(k)
+        for target in (["validated:unit-only", "--reason", "write path"], ["validated:dev-mutation"]):
+            rc, out = self.run_l("set-phase", *target)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("endpoint parity is required", out)
 
     def test_validated_refused_for_mutation(self):
         self._mutation_at_implemented()

@@ -90,5 +90,29 @@
       "(?i)drop",
       "(?i)regenerate"
     ]
+  },
+  "endpoint_parity": {
+    "enabled": false,
+    "targets": {
+      "local": "http://localhost:8080"
+    },
+    "allowed_hosts": [
+      "localhost",
+      "127.0.0.1"
+    ],
+    "header_allowlist": [
+      "content-type"
+    ],
+    "redact_headers": [
+      "authorization",
+      "proxy-authorization",
+      "cookie",
+      "set-cookie",
+      "x-app-id"
+    ],
+    "auth": {
+      "header": "",
+      "env_var": ""
+    }
   }
 }

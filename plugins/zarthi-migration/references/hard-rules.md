@@ -23,5 +23,10 @@
 16. No AI attribution in commits or PRs. Commit only files the user chose. Push needs approval.
 17. Sync the base daily (`git fetch`); stop if HEAD moved off the recorded base without a reason.
 18. Test all endpoints in scope on dev and record every cause before fixing anything.
-19. Never execute a mutation except via `gql_mutation_test.py --execute` with a granted `write_test`
-    for that exact plan (dev, fixtures, reversible cleanup). Schema reads never authorise writes.
+19. Run live writes in the main session on approved dev targets with registered fixtures and a
+    reversible cleanup plan. A direct GraphQL mutation uses `gql_mutation_test.py --execute` and
+    its exact `write_test` grant. A REST write uses `endpoint_parity.py capture` and its exact
+    `endpoint_write` grant. Each grant is single-use. Both scripts require `db_read` for snapshots.
+    Schema reads never authorise writes.
+20. Capture verified legacy HTTP evidence before implementing a REST write. To validate, compare
+    the migrated HTTP response and database effects against that evidence for every scenario.

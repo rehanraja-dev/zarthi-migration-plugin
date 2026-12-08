@@ -76,3 +76,20 @@ they are the paths that change. **reimplement-java** → every
 anatomy step maps to Java or a CRUD document; atomicity, RLS and error parity are explicit review
 checks; any atomicity loss is a deviation the user approves. Never create or modify database
 functions (`*.sql` edits need `db_object_edit`).
+
+## Closing a keep-function unit with nothing to change (`closed:no-change`, v0.7.0)
+When every in-scope path is already `function-backed`, keep-function means no code change. Close
+the unit as its own terminal state instead of simulating mapped → implemented → … → done:
+1. `ledger.py record-exception --summary "<the exception to the logic-in-Spring direction, why>"`
+   (user scope grant).
+2. `ledger.py record-no-change --claim "<why nothing changes>" --source "<file:line>"`: refused unless
+   every in-scope path is PostGraphile + function-backed, the scope is empty and git shows the path
+   files (hops + documents) unchanged since the unit base.
+3. `ledger.py set-phase closed:no-change` re-checks everything: approved keep-function strategy with
+   rationale, approved exception, complete invocation map (no unknown/not-referenced status, no
+   missing evidence, map traced for this function), explicit path scope, no legacy, dead or unresolved
+   in-scope path, no implementation evidence, no proposed deviation, parity `exempt-no-change`.
+4. `ledger.py closure-report`: status "PostgreSQL-backed (approved exception)", an explicit "no Java
+   reimplementation occurred", the rationale and the invocation evidence. Inventory and
+   `status --all` count it separately and never as Java-migrated.
+`closed:no-change`, `done` (Java/CRUD migration merged), `rejected` and `superseded` stay distinct.

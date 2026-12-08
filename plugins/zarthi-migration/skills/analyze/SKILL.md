@@ -99,6 +99,23 @@ proposed deviations, ASSUMPTIONs, then the printed grant text `approve <id>`. St
   --rationale "..."` (scope grant). Never pick it yourself.
 - `ledger.py set-path-scope --in <paths this migration changes>`; the rest stay recorded as legacy.
 
+## 6c. Legacy endpoint baseline (write units with a REST path in scope)
+`ledger.py status` shows `endpoint parity required` for them. Read
+`${CLAUDE_PLUGIN_ROOT}/references/endpoint-parity.md`, then, before any implementation:
+1. Declare scenarios (success + each reproducible `E*`), request templates, two equivalent fixture
+   sets per scenario (baseline A, migrated B), snapshot SQL covering every written table (function,
+   nested functions, triggers: `parity-write-tables` from the `db_objects` evidence), normalization
+   rules and a reversible cleanup plan (`ledger.py parity-*`, `set-cleanup`). The user prepares the
+   fixture records; never create them yourself.
+2. Ask the user to run the service on the **base commit** (local against dev, recommended), then per
+   scenario: `endpoint_parity.py plan --role baseline ... --code-ref <base_sha> --json` → show the plan →
+   wait for `approve <id>` → `endpoint_parity.py capture ...` (main session). Remind the user to
+   apply the printed cleanup.
+3. Write paths with no REST entry in scope: ask the user to approve a deviation starting
+   `endpoint parity not applicable: <entry kind, why>`; without it the unit cannot proceed.
+The guard denies app-code edits and `mapped` is refused until every scenario has a baseline.
+`keep-function` on paths that already call the function needs no baseline (nothing changes).
+
 ## 7. After the grant
 Deviations must be decided before `validated`: ask the user to approve or reject each one now
 (`set-deviation <id> approved|rejected` needs a `scope` grant). The ledger refuses `validated`,

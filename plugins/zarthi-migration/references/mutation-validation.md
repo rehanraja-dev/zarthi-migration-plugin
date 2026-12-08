@@ -1,6 +1,10 @@
 # Mutation validation (load for endpoints classified mutation or mixed)
 
-Mutations are validated in three levels. Levels build on each other; the ledger records each as
+[Endpoint parity](endpoint-parity.md) is required for units with a REST write path. Capture the
+legacy HTTP response before implementation and compare it with the migrated response and
+database effects before setting `validated:endpoint-parity`.
+
+The ledger records the following validation levels for direct GraphQL and unit tests as
 evidence and `ledger.py status` shows the level reached (`not-validated → static → unit-only →
 dev-mutation`; query endpoints show `replay`).
 
@@ -10,7 +14,8 @@ dev-mutation`; query endpoints show `replay`).
 | 2 Unit/contract | Mocked PostGraphile: success mapping, GraphQL error → legacy outcome, null/empty payload, request construction (variables), DTO (de)serialization, each step failing in a multi-step write, legacy response parity | `run_tests.sh <svc> -Dtest=…` | none (`net_build` if online) | `unit-tests` | `validated:unit-only` (with static; plus `replay` for the read part of a mixed endpoint) |
 | 3 Live dev mutation | One real mutation on registered fixtures, before/after snapshot diff vs declared effects | `gql_mutation_test.py --plan`, then `--execute` | single-use `write_test` for the exact plan + `db_read` | `dev-mutation` | `validated:dev-mutation` |
 
-Unit tests cannot be waived for writes. A query replay (`validated`) is refused for mutation and
+For a write unit without a REST path, the ledger requires an approved non-applicability deviation
+before either `validated:unit-only` or `validated:dev-mutation`. Unit tests are required for writes. A query replay (`validated`) is refused for mutation and
 mixed endpoints: it proves nothing about writes.
 
 ## Level 3 is disabled by default
@@ -37,7 +42,7 @@ diff vs expected effects → evidence (`dev-mutation` only on an exact match wit
 suggests `set-phase failed`.
 
 Never assume a mutation can be rolled back because it is a test. If safe cleanup cannot be
-guaranteed, refuse Level 3 and stay at `validated:unit-only`.
+guaranteed, refuse Level 3. For REST write units, the endpoint-parity gate still applies.
 
 ## Who may run what
 - The main session only runs `gql_mutation_test.py --execute`; the Bash guard denies it to every

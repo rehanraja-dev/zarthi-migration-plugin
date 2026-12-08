@@ -16,13 +16,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import zmlib  # noqa: E402
 
 PHASES = ["planned", "traced", "mapped", "implemented", "validated", "reviewed", "pr", "done"]
-VALIDATED = ("validated", "validated:unit-only", "validated:dev-mutation")
+VALIDATED = ("validated", "validated:unit-only", "validated:dev-mutation", "validated:endpoint-parity")
 SIDE = ("hold:decision", "blocked:db", "blocked:approval-required", "blocked:cleanup-not-defined",
         "failed", "rejected", "superseded")
-TERMINAL = ("rejected", "superseded", "done")
+CLOSED = "closed:no-change"   # v0.7.0: keep-function unit whose in-scope paths already call the function
+CLOSED_LABEL = "PostgreSQL-backed (approved exception)"
+TERMINAL = ("rejected", "superseded", "done", CLOSED)
 SCOPE_KEYS = ("allow_paths", "allow_globs", "service_classes", "controller_switch", "mutation_fields")
 PATH_SCOPE_KEYS = ("allow_paths", "allow_globs", "service_classes")
-EVIDENCE_KINDS = ["replay", "unit-tests", "review", "check", "trace", "static", "dev-mutation"]
+EVIDENCE_KINDS = ["replay", "unit-tests", "review", "check", "trace", "static", "dev-mutation",
+                  "endpoint-baseline", "endpoint-parity", "exception", "no-change"]
 CLASSIFICATION = {
     "operation": ("query", "mutation", "mixed"),
     "write_kind": ("none", "single-step", "multi-step"),
@@ -38,6 +41,7 @@ NEXT_STEP = {
     "validated": "run the migration-reviewer agent, add-evidence --kind review, then set-phase reviewed",
     "validated:unit-only": "run the migration-reviewer agent, add-evidence --kind review, then set-phase reviewed",
     "validated:dev-mutation": "run the migration-reviewer agent, add-evidence --kind review, then set-phase reviewed",
+    "validated:endpoint-parity": "run the migration-reviewer agent, add-evidence --kind review, then set-phase reviewed",
     "blocked:approval-required": "ask the user to approve the pending write_test (or keep unit-only validation)",
     "blocked:cleanup-not-defined": "register a cleanup plan (set-cleanup) or keep unit-only validation",
     "failed": "record the cause, fix within scope, then move back to implemented with --reason",
@@ -185,6 +189,8 @@ def validation_level(man):
     """Highest validation level reached, from evidence (query and mutation levels differ)."""
     op = operation(man)
     base = has_evidence(man, "static", "VERIFIED") and has_evidence(man, "unit-tests", "VERIFIED")
+    if base and has_evidence(man, "endpoint-parity", "VERIFIED") and not zmlib.parity_missing(man):
+        return "endpoint-parity"
     if op != "query" and base and has_evidence(man, "dev-mutation", "VERIFIED"):
         return "dev-mutation"  # levels build on each other: live evidence alone is not a level
     if op == "query" and has_evidence(man, "replay", "VERIFIED"):
@@ -222,12 +228,24 @@ def summary(man):
                            "paths": len(inv.get("paths") or []), "in_scope": man.get("paths_in_scope") or [],
                            "function_backed": function_backed_paths(man)},
             "operation": operation(man), "validation_level": validation_level(man),
+            "endpoint_parity": {"status": zmlib.parity_status(man), "scenarios": zmlib.parity_scenarios(man),
+                                "baseline_missing": zmlib.baseline_missing(man) if zmlib.parity_status(man) == "required" else [],
+                                "parity_missing": zmlib.parity_missing(man) if zmlib.parity_status(man) == "required" else []},
             "classified": bool(man.get("classification")),
             "style": man.get("style"), "allow_paths": len(man.get("allow_paths") or []),
             "allow_globs": len(man.get("allow_globs") or []),
             "service_classes": len(man.get("service_classes") or {}),
             "evidence": len(man.get("evidence") or []),
-            "open_deviations": [d["id"] for d in man.get("deviations") or [] if d.get("status") == "proposed"]}
+            "open_deviations": [d["id"] for d in man.get("deviations") or [] if d.get("status") == "proposed"],
+            "outcome": outcome_of(man)}
+
+
+def outcome_of(man):
+    """Completion category: java-migrated (done) | postgresql-backed-exception (closed:no-change) |
+    rejected | superseded | open. A closed:no-change unit is never counted as Java-migrated."""
+    ph = man.get("phase")
+    return {"done": "java-migrated", CLOSED: "postgresql-backed-exception", "rejected": "rejected",
+            "superseded": "superseded"}.get(ph, "open")
 
 
 def cmd_status(a, cfg):
@@ -248,16 +266,28 @@ def cmd_status(a, cfg):
     for r in rows:
         u, inv = r["unit"], r["invocation"]
         out.append(f"{r['service']}/{zmlib.slugify(r['endpoint'] or '') if u['kind'] == 'endpoint' else ''}"
-                   f"{'' if u['kind'] == 'endpoint' else u['id']}: phase {r['phase']}, "
+                   f"{'' if u['kind'] == 'endpoint' else u['id']}: phase {r['phase']}"
+                   + (f" — {CLOSED_LABEL}, no Java reimplementation" if r["phase"] == CLOSED else "") + ", "
                    f"{r['operation']}{'' if r['classified'] else ' (unclassified)'}, validation {r['validation_level']}, "
                    f"paths {r['allow_paths']}, "
                    f"globs {r['allow_globs']}, classes {r['service_classes']}, evidence {r['evidence']}"
                    + (f", open deviations {','.join(r['open_deviations'])}" if r["open_deviations"] else "")
                    + (f", strategy {r['strategy']}" if r["strategy"] else "")
+                   + (f", endpoint parity {r['endpoint_parity']['status']}"
+                      + (f" (baseline missing {','.join(r['endpoint_parity']['baseline_missing'])})"
+                         if r["endpoint_parity"]["baseline_missing"] else "")
+                      if r["endpoint_parity"]["status"] != "not-required" else "")
                    + (f", invocation {inv['overall_entry']}/{inv['status']} ({inv['paths']} paths, in scope "
                       f"{','.join(inv['in_scope']) or '-'}"
                       + (f", function-backed {','.join(inv['function_backed'])}" if inv["function_backed"] else "")
                       + ")" if inv["overall_entry"] else ""))
+    if a.all:
+        cnt = {}
+        for r in rows:
+            cnt[r["outcome"]] = cnt.get(r["outcome"], 0) + 1
+        out.append(f"completion: java-migrated {cnt.get('java-migrated', 0)} · {CLOSED_LABEL} "
+                   f"{cnt.get('postgresql-backed-exception', 0)} (not Java-migrated) · rejected "
+                   f"{cnt.get('rejected', 0)} · superseded {cnt.get('superseded', 0)} · open {cnt.get('open', 0)}")
     out.append(f"approvals: {len(pending)} pending, {len(granted)} granted")
     for x in pending[:10]:
         out.append(f"  pending {x['id']} {x['class']} {x.get('env') or ''} - {x.get('summary', '')}")
@@ -303,10 +333,16 @@ def run_audit(cfg, svc, slug, man):
 
 def check_transition(cfg, svc, slug, man, target, reason):
     cur = man.get("phase")
-    if target not in PHASES + list(VALIDATED) + list(SIDE):
+    if target not in PHASES + list(VALIDATED) + list(SIDE) + [CLOSED]:
         raise Fail(f"unknown phase {target}", zmlib.EXIT_USAGE)
     if cur in TERMINAL:
         raise Fail(f"phase {cur} is terminal")
+    if target == CLOSED:
+        # not a step in mapped -> implemented -> validated -> reviewed -> pr: a separate terminal state
+        blockers = closure_blockers(cfg, man)
+        if blockers:
+            raise Fail("closed:no-change refused:\n- " + "\n- ".join(blockers))
+        return
     if target in SIDE:
         if not reason:
             raise Fail(f"{target} needs --reason", zmlib.EXIT_USAGE)
@@ -332,11 +368,34 @@ def check_transition(cfg, svc, slug, man, target, reason):
             raise Fail(f"{target} requires every deviation decided; still proposed: {', '.join(undecided)} "
                        "(set-deviation <id> approved|rejected needs a scope approval)")
     op = operation(man)
+    pst = zmlib.parity_status(man)
     if target == "validated" and op != "query":
-        raise Fail(f"{op} endpoints use validated:unit-only or validated:dev-mutation; a query replay alone "
-                   "proves nothing about writes")
+        raise Fail(f"{op} endpoints use validated:endpoint-parity (REST write path in scope) or "
+                   "validated:unit-only / validated:dev-mutation; a query replay alone proves nothing about writes")
     if target == "validated:dev-mutation" and op == "query":
         raise Fail("validated:dev-mutation is only for mutation or mixed endpoints (classify first)")
+    if target in ("validated:unit-only", "validated:dev-mutation") and pst == "not-applicable-unapproved":
+        raise Fail("write validation requires an approved endpoint parity not applicable deviation")
+    if target in ("validated:unit-only", "validated:dev-mutation") and pst == "required":
+        raise Fail(f"{target} refused: this write unit has a REST path in scope, so post-migration endpoint parity "
+                   "is required (validated:endpoint-parity); unit tests and direct GraphQL mutation tests do not "
+                   "substitute for the endpoint comparison")
+    if target == "validated:endpoint-parity":
+        if pst != "required":
+            raise Fail(f"validated:endpoint-parity is for write units with a REST path in scope (status {pst})")
+        missing = [k for k in ("static", "unit-tests", "endpoint-parity") if not has_evidence(man, k, "VERIFIED")]
+        if op == "mixed" and not has_evidence(man, "replay", "VERIFIED"):
+            missing.append("replay (read part of a mixed endpoint)")
+        head = git(zmlib.app_repo(cfg), "rev-parse", "HEAD")
+        try:
+            worktree = zmlib.parity_worktree(cfg, man)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Fail("cannot fingerprint the migrated working tree") from exc
+        unpaired = zmlib.parity_missing(man, code_ref=head or "<unavailable>", worktree=worktree)
+        if unpaired:
+            missing.append("passing endpoint comparison for scenario(s) " + ", ".join(unpaired))
+        if missing:
+            raise Fail("validated:endpoint-parity requires " + "; ".join(missing))
     if target in ("validated:unit-only", "validated:dev-mutation") and op != "query":
         missing = [k for k in ("static", "unit-tests") if not has_evidence(man, k, "VERIFIED")]
         if op == "mixed" and not has_evidence(man, "replay", "VERIFIED"):
@@ -370,7 +429,13 @@ def check_transition(cfg, svc, slug, man, target, reason):
             if not man.get("paths_in_scope"):
                 raise Fail(f"mapped requires the paths this migration changes: ledger.py set-path-scope --in "
                            f"{','.join(live)} (others are recorded as remaining legacy)")
+        blocker = zmlib.implementation_blocker(man)
+        if blocker:
+            raise Fail("mapped refused: " + blocker)
     elif target == "implemented":
+        blocker = zmlib.implementation_blocker(man)
+        if blocker:
+            raise Fail("implemented refused: " + blocker)
         if not recorded_audit(man):
             run_audit(cfg, svc, slug, man)
     elif target == "validated":
@@ -402,6 +467,8 @@ def cmd_set_phase(a, cfg):
     svc, slug, man = require_active(cfg)
     cur = man.get("phase")
     check_transition(cfg, svc, slug, man, a.phase, a.reason)
+    if a.phase == CLOSED:
+        man["closure"] = closure_record(man)
     man["phase"] = a.phase
     man.setdefault("history", []).append({"ts": zmlib.iso(), "from": cur, "to": a.phase,
                                           "check": "ok", **({"reason": a.reason} if a.reason else {})})
@@ -762,6 +829,421 @@ def cmd_add_expected_effect(a, cfg):
     return f"expected effect recorded: {a.change} {a.table}#{a.id}" + (f".{a.column}" if a.column else "")
 
 
+# ----------------------------------------------------------------------------- endpoint parity (v0.6.0)
+
+def _parity(man):
+    return man.setdefault("endpoint_parity", {"scenarios": {}, "fixture_sets": {}, "snapshot": None,
+                                              "write_tables": [], "normalization": None, "captures": [],
+                                              "comparisons": []})
+
+
+def _parity_locked(cfg, svc, slug, man, what, payload):
+    """Scenarios, requests, snapshot, written tables and normalization are fixed once a baseline exists:
+    a change then needs a scope approval bound to exactly this change."""
+    if not any(c.get("role") == "baseline" for c in _parity(man).get("captures") or []):
+        return
+    h = hashlib.sha256(f"parity\0{svc}/{slug}\0{what}\0{payload}".encode()).hexdigest()
+    try:
+        zmlib.require_approval("scope", action_hash=h, consume=True, cfg=cfg)
+    except zmlib.ApprovalMissing:
+        p = zmlib.create_pending("scope", action_hash=h, cfg=cfg, dedupe=True,
+                                 summary=f"change endpoint-parity {what} after a baseline was captured ({svc}/{slug})")
+        raise Fail(f"a baseline already exists: changing {what} needs approval scope {p['id']} (baselines captured "
+                   f"under the old definition may no longer compare); {approve_text(p['id'])}; then rerun",
+                   zmlib.EXIT_APPROVAL)
+
+
+def _copy_evidence(cfg, svc, slug, path, label):
+    try:
+        data = open(path, "rb").read()
+    except OSError as e:
+        raise Fail(f"cannot read {path}: {e}", zmlib.EXIT_USAGE)
+    if not data.strip():
+        raise Fail(f"{path} is empty", zmlib.EXIT_USAGE)
+    sha = hashlib.sha256(data).hexdigest()
+    dest = zmlib.endpoint_dir(svc, slug, cfg) / "evidence"
+    dest.mkdir(parents=True, exist_ok=True)
+    name = f"{sha[:8]}-{label}-{os.path.basename(path)}"
+    shutil.copyfile(path, dest / name)
+    return {"file": f"evidence/{name}", "sha256": sha}, data
+
+
+def cmd_parity_scenario(a, cfg):
+    """Declare one scenario (from the behavior sheet) with its request template."""
+    svc, slug, man = require_active(cfg)
+    if zmlib.parity_expected_status({"expect": a.expect}) is None:
+        raise Fail("--expect must start with an HTTP status, such as '200 success' or '417 empty result'",
+                   zmlib.EXIT_USAGE)
+    ref, data = _copy_evidence(cfg, svc, slug, a.request, f"request-{a.id}")
+    try:
+        req = json.loads(data)
+    except ValueError as e:
+        raise Fail(f"request template is not JSON: {e}", zmlib.EXIT_USAGE)
+    if not isinstance(req, dict) or req.get("method", "").upper() not in ("POST", "PUT", "PATCH", "DELETE", "GET") \
+            or not str(req.get("path", "")).startswith("/"):
+        raise Fail('request template needs {"method": "POST|PUT|PATCH|DELETE|GET", "path": "/...", '
+                   '"headers": {...}, "body": ...}', zmlib.EXIT_USAGE)
+    effects = []
+    for e in a.effect or []:
+        parts = e.split(":")
+        if len(parts) not in (2, 3) or parts[1] not in ("insert", "update", "delete"):
+            raise Fail("--effect is table:insert|update|delete[:column]", zmlib.EXIT_USAGE)
+        effects.append({"table": parts[0], "change": parts[1], **({"column": parts[2]} if len(parts) == 3 else {})})
+    entry = {"expect": a.expect, "request": ref, "effects": effects, "source": a.source or ""}
+    _parity_locked(cfg, svc, slug, man, f"scenario {a.id}", json.dumps(entry, sort_keys=True))
+    _parity(man)["scenarios"][a.id] = entry
+    save(cfg, svc, slug, man)
+    event(cfg, "parity_scenario", detail=f"{a.id} {a.expect}")
+    return f"endpoint-parity scenario {a.id} declared ({a.expect}); request {ref['sha256'][:12]}"
+
+
+def cmd_parity_fixture_set(a, cfg):
+    svc, slug, man = require_active(cfg)
+    ep = _parity(man)
+    if a.scenario not in ep["scenarios"]:
+        raise Fail(f"unknown scenario {a.scenario}: declare it with parity-scenario first", zmlib.EXIT_USAGE)
+    old = ep["fixture_sets"].get(a.name)
+    if old and (old.get("consumed") or old.get("pre_state")):
+        raise Fail(f"fixture set {a.name} is consumed; register a new equivalent set (or verify-reset)",
+                   zmlib.EXIT_USAGE)
+    values = {}
+    for kv in a.fixture:
+        k, _, v = kv.partition("=")
+        if not k or not v or not zmlib_safe_value(v):
+            raise Fail(f"--fixture key=value with a numeric or UUID value (got {kv!r})", zmlib.EXIT_USAGE)
+        values[k] = v
+    ep["fixture_sets"][a.name] = {"scenario": a.scenario, "role": a.role, "fixtures": values,
+                                  "marker": a.marker, "consumed": False, "pre_state": None}
+    save(cfg, svc, slug, man)
+    event(cfg, "parity_fixture_set", detail=f"{a.name} {a.scenario} {a.role}")
+    return f"fixture set {a.name} ({a.role}, scenario {a.scenario}): " + ", ".join(f"{k}={v}" for k, v in values.items())
+
+
+def zmlib_safe_value(v):
+    import re as _re
+    return bool(_re.fullmatch(r"[0-9]{1,19}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", v))
+
+
+def cmd_parity_snapshot(a, cfg):
+    svc, slug, man = require_active(cfg)
+    ref, data = _copy_evidence(cfg, svc, slug, a.file, "parity-snapshot")
+    _parity_locked(cfg, svc, slug, man, "snapshot SQL", ref["sha256"])
+    _parity(man)["snapshot"] = ref
+    save(cfg, svc, slug, man)
+    event(cfg, "parity_snapshot", detail=ref["sha256"][:12])
+    return f"endpoint-parity snapshot SQL registered ({ref['sha256'][:12]})"
+
+
+def cmd_parity_write_tables(a, cfg):
+    svc, slug, man = require_active(cfg)
+    tables = sorted({t.strip() for t in a.tables.split(",") if t.strip()})
+    if not tables:
+        raise Fail("--tables needs at least one table", zmlib.EXIT_USAGE)
+    _parity_locked(cfg, svc, slug, man, "written tables", ",".join(tables))
+    ep = _parity(man)
+    ep["write_tables"] = tables
+    ep["write_tables_source"] = a.source
+    save(cfg, svc, slug, man)
+    event(cfg, "parity_write_tables", detail=",".join(tables))
+    return f"tables written by the function, nested functions and triggers: {', '.join(tables)} (source {a.source})"
+
+
+NORMALIZATION_KINDS = ("generated-id", "fixture-id", "timestamp")
+
+
+def cmd_parity_normalization(a, cfg):
+    svc, slug, man = require_active(cfg)
+    ref, data = _copy_evidence(cfg, svc, slug, a.file, "parity-normalization")
+    try:
+        rules = json.loads(data)
+    except ValueError as e:
+        raise Fail(f"normalization rules are not JSON: {e}", zmlib.EXIT_USAGE)
+    for r in (rules.get("response") or []) + (rules.get("db") or []):
+        if r.get("kind") not in NORMALIZATION_KINDS:
+            raise Fail(f"rule {r} has kind {r.get('kind')!r}; allowed {NORMALIZATION_KINDS} (no 'ignore': excluding a "
+                       "field from the comparison is a deviation the user approves)", zmlib.EXIT_USAGE)
+    for r in rules.get("response") or []:
+        if not str(r.get("path", "")).startswith("$"):
+            raise Fail(f"response rule {r} needs a path starting with $", zmlib.EXIT_USAGE)
+    for r in rules.get("db") or []:
+        if not r.get("table") or not r.get("column"):
+            raise Fail(f"db rule {r} needs table and column", zmlib.EXIT_USAGE)
+    _parity_locked(cfg, svc, slug, man, "normalization rules", ref["sha256"])
+    _parity(man)["normalization"] = ref
+    save(cfg, svc, slug, man)
+    event(cfg, "parity_normalization", detail=ref["sha256"][:12])
+    return (f"normalization rules registered ({ref['sha256'][:12]}): {len(rules.get('response') or [])} response, "
+            f"{len(rules.get('db') or [])} db")
+
+
+# ----------------------------------------------------------------------------- closed:no-change (v0.7.0)
+# A keep-function unit whose every in-scope path already calls the database function through
+# PostGraphile needs no code change. It closes as a distinct terminal state, reported as
+# "PostgreSQL-backed (approved exception)" and never counted as Java-migrated.
+
+POSTGRAPHILE_MECHS = ("postgraphile", "postgraphile-raw")
+LEGACY_MECHS = ("database-service", "raw-sql")
+
+
+def user_approval(cfg, aid, cls="scope"):
+    """The approval record if `aid` is a user-granted approval of class `cls` (granted or used)."""
+    if not aid:
+        return None
+    for st in ("used", "granted"):
+        for x in zmlib.list_approvals(st, cfg):
+            if x.get("id") == aid and x.get("class") == cls and x.get("granted_by"):
+                return x
+    return None
+
+
+def invocation_map_file(cfg, svc, slug, man):
+    """Full trace_callers map stored by set-invocation (hash-checked), or None."""
+    ref = (man.get("invocation") or {}).get("evidence") or ""
+    rel, _, sha = ref.partition("#")
+    if not rel:
+        return None
+    p = zmlib.endpoint_dir(svc, slug, cfg) / rel
+    try:
+        data = p.read_bytes()
+    except OSError:
+        return None
+    if sha and hashlib.sha256(data).hexdigest() != sha:
+        return None
+    try:
+        return json.loads(data)
+    except ValueError:
+        return None
+
+
+def path_files(full_map, ids):
+    """Source files on the given invocation paths: every hop file plus each PostGraphile document."""
+    files = set()
+    for p in (full_map or {}).get("paths") or []:
+        if p.get("id") not in ids:
+            continue
+        for h in p.get("hops") or []:
+            if h.get("file"):
+                files.add(h["file"])
+            if h.get("document") and h.get("service"):
+                files.add(f"backend/services/{h['service']}/src/main/resources/graphql-documents/{h['document']}.graphql")
+    return sorted(files)
+
+
+def files_changed_since_base(cfg, man, files):
+    """Files changed between the unit base and the working tree; None when git cannot tell."""
+    base = man.get("base_sha")
+    if not base or not files:
+        return None
+    try:
+        r = subprocess.run(["git", "-C", str(zmlib.app_repo(cfg)), "diff", "--name-only", base, "--", *files],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    return [x for x in r.stdout.splitlines() if x.strip()]
+
+
+def scope_grants_changes(man):
+    return bool(man.get("allow_paths") or man.get("allow_globs") or man.get("service_classes")
+                or man.get("controller_switch"))
+
+
+def in_scope_path_problems(man):
+    """Reasons an explicit in-scope path does not already call the function through PostGraphile."""
+    inv = man.get("invocation") or {}
+    by_id = {p.get("id"): p for p in inv.get("paths") or []}
+    out = []
+    for pid in man.get("paths_in_scope") or []:
+        p = by_id.get(pid)
+        if not p:
+            out.append(f"in-scope path {pid} is not in the invocation map")
+            continue
+        if p.get("possibly_dead"):
+            out.append(f"in-scope path {pid} is possibly dead (unresolved invocation evidence)")
+        if p.get("entry") in (None, "unknown"):
+            out.append(f"in-scope path {pid} has no resolved entry point (unresolved invocation evidence)")
+        mech = p.get("mechanism")
+        if mech in LEGACY_MECHS:
+            out.append(f"in-scope path {pid} still uses legacy database access ({mech})")
+        elif mech not in POSTGRAPHILE_MECHS:
+            out.append(f"in-scope path {pid} has no PostGraphile database access (mechanism {mech or 'unknown'})")
+        elif not p.get("function_backed") or p.get("status") not in (None, "function-backed"):
+            out.append(f"in-scope path {pid} does not call the function field through PostGraphile "
+                       f"(status {p.get('status') or 'unknown'})")
+    return out
+
+
+def closure_blockers(cfg, man):
+    b = []
+    unit = unit_of(man)
+    if not uses_db_function(man):
+        b.append("only units that use a database function can close as no-change")
+    st = man.get("strategy") or {}
+    if st.get("decision") == "reimplement-java":
+        b.append("strategy is reimplement-java: the logic must move to Java; follow the normal phases")
+    elif st.get("decision") != "keep-function":
+        b.append("strategy keep-function is not decided (ledger.py decide-strategy, user decision)")
+    else:
+        if len((st.get("rationale") or "").strip()) < 10:
+            b.append("the keep-function decision has no recorded rationale")
+        if not user_approval(cfg, st.get("approval")):
+            b.append("the keep-function decision has no user-granted scope approval")
+    exc = man.get("architecture_exception") or {}
+    if not exc.get("summary") or not user_approval(cfg, exc.get("approval")) \
+            or not has_evidence(man, "exception", "VERIFIED"):
+        b.append("no approved architecture exception (ledger.py record-exception --summary \"...\", scope grant)")
+    inv = man.get("invocation") or {}
+    if not inv:
+        b.append("no invocation map (trace_callers.py --json, then set-invocation)")
+    else:
+        if not inv.get("paths"):
+            b.append("the invocation map has no paths (unresolved invocation evidence)")
+        if inv.get("status") in ("unknown", "not-referenced", None):
+            b.append(f"the invocation map status is {inv.get('status') or 'missing'} (incomplete)")
+        if inv.get("missing_evidence"):
+            b.append("the invocation map has missing evidence: " + "; ".join(inv["missing_evidence"])[:200])
+        fn = (man.get("function") or {}).get("name")
+        start_fn = (inv.get("start") or {}).get("function")
+        if unit["kind"] == "function" and fn and start_fn and start_fn != fn:
+            b.append(f"the invocation map was traced for {start_fn}, not {fn}")
+    if not man.get("paths_in_scope"):
+        b.append("no explicit path scope (ledger.py set-path-scope --in <paths>)")
+    else:
+        b.extend(in_scope_path_problems(man))
+    if not man.get("no_change") or not has_evidence(man, "no-change", "VERIFIED"):
+        b.append("no recorded no-change evidence (ledger.py record-no-change --claim ... --source ...)")
+    if scope_grants_changes(man):
+        b.append("the applied scope grants app-code changes (allow_paths/globs/service_classes/controller_switch)")
+    if has_evidence(man, "audit") or phase_index(last_main_phase(man) if man.get("phase") in SIDE
+                                                 else man.get("phase")) >= phase_index("implemented"):
+        b.append("code was already implemented for this unit; it is not a no-change unit")
+    undecided = [x.get("id") for x in man.get("deviations") or [] if x.get("status") == "proposed"]
+    if undecided:
+        b.append("deviations still proposed: " + ", ".join(undecided))
+    pst = zmlib.parity_status(man)
+    if pst != "exempt-no-change":
+        b.append(f"endpoint parity status is {pst}, not exempt-no-change")
+    return b
+
+
+def closure_record(man):
+    inv = man.get("invocation") or {}
+    scope = man.get("paths_in_scope") or []
+    return {"kind": "no-change", "status_label": CLOSED_LABEL, "java_reimplemented": False,
+            "function": man.get("function"), "unit": unit_of(man),
+            "strategy": man.get("strategy"), "architecture_exception": man.get("architecture_exception"),
+            "invocation": {"status": inv.get("status"), "overall_entry": inv.get("overall_entry"),
+                           "evidence": inv.get("evidence"), "paths_in_scope": scope,
+                           "paths": [p for p in inv.get("paths") or [] if p.get("id") in scope],
+                           "remaining_paths": man.get("paths_remaining_legacy") or []},
+            "no_change": man.get("no_change"), "endpoint_parity": zmlib.parity_status(man),
+            "closed": zmlib.iso()}
+
+
+def cmd_record_exception(a, cfg):
+    """Approved architecture exception: the logic stays in PostgreSQL (user decision, scope grant)."""
+    svc, slug, man = require_active(cfg)
+    if (man.get("strategy") or {}).get("decision") != "keep-function":
+        raise Fail("an architecture exception only applies to a decided keep-function strategy", zmlib.EXIT_USAGE)
+    summary = (a.summary or "").strip()
+    if len(summary) < 20:
+        raise Fail("--summary must state the exception and why (at least 20 characters)", zmlib.EXIT_USAGE)
+    h = hashlib.sha256(f"exception\0{svc}/{slug}\0{summary}".encode()).hexdigest()
+    try:
+        appr = zmlib.require_approval("scope", action_hash=h, consume=True, cfg=cfg)
+    except zmlib.ApprovalMissing:
+        p = zmlib.create_pending("scope", action_hash=h, cfg=cfg, dedupe=True,
+                                 summary=f"architecture exception for {unit_of(man)['id']}: {summary[:80]}")
+        raise Fail(f"an architecture exception is the user's decision: needs approval scope {p['id']}; "
+                   f"{approve_text(p['id'])}; then rerun", zmlib.EXIT_APPROVAL)
+    man["architecture_exception"] = {"summary": summary, "approval": appr.get("id"), "recorded": zmlib.iso()}
+    man.setdefault("evidence", []).append({"ts": zmlib.iso(), "claim": "architecture exception: " + summary[:300],
+                                           "level": "VERIFIED", "kind": "exception",
+                                           "source": f"record-exception, scope approval {appr.get('id')}"})
+    save(cfg, svc, slug, man)
+    event(cfg, "record_exception", decision="allow", detail=appr.get("id"))
+    return f"architecture exception recorded for {unit_of(man)['id']} (approval {appr.get('id')})"
+
+
+def cmd_record_no_change(a, cfg):
+    """Evidence that no application-code or database-function change is needed (checked, not asserted)."""
+    svc, slug, man = require_active(cfg)
+    if (man.get("strategy") or {}).get("decision") != "keep-function":
+        raise Fail("no-change evidence only applies to a decided keep-function strategy", zmlib.EXIT_USAGE)
+    if not man.get("paths_in_scope"):
+        raise Fail("set the explicit path scope first (ledger.py set-path-scope --in <paths>)", zmlib.EXIT_USAGE)
+    problems = in_scope_path_problems(man)
+    if problems:
+        raise Fail("not a no-change unit: " + "; ".join(problems))
+    if scope_grants_changes(man):
+        raise Fail("the applied scope grants app-code changes; a no-change unit has an empty scope")
+    full = invocation_map_file(cfg, svc, slug, man)
+    if full is None:
+        raise Fail("the stored invocation map evidence is missing or changed; rerun set-invocation")
+    files = path_files(full, set(man["paths_in_scope"]))
+    changed = files_changed_since_base(cfg, man, files)
+    if changed is None:
+        raise Fail("cannot verify with git that the in-scope path files are unchanged since the unit base")
+    if changed:
+        raise Fail("files on the in-scope paths changed since the unit base: " + ", ".join(changed))
+    facts = {"claim": a.claim, "source": a.source, "paths": man["paths_in_scope"], "files_unchanged": files,
+             "base_sha": man.get("base_sha"), "scope_empty": True, "database_functions_changed": False,
+             "recorded": zmlib.iso()}
+    man["no_change"] = facts
+    man.setdefault("evidence", []).append({
+        "ts": zmlib.iso(), "level": "VERIFIED", "kind": "no-change", "source": a.source,
+        "claim": f"no change needed: {a.claim} (paths {','.join(man['paths_in_scope'])} already call the function "
+                 f"through PostGraphile; {len(files)} path files unchanged since {str(man.get('base_sha'))[:10]}; "
+                 f"scope empty)"})
+    save(cfg, svc, slug, man)
+    event(cfg, "record_no_change", detail=f"paths={','.join(man['paths_in_scope'])} files={len(files)}")
+    return f"no-change evidence recorded: {len(files)} path files unchanged since base; scope empty"
+
+
+def closure_markdown(man):
+    c = man.get("closure") or {}
+    st = c.get("strategy") or {}
+    exc = c.get("architecture_exception") or {}
+    inv = c.get("invocation") or {}
+    nc = c.get("no_change") or {}
+    lines = [f"# Closure: {(c.get('unit') or {}).get('id')} ({man.get('service')})",
+             f"Status: **{CLOSED_LABEL}** · phase `{CLOSED}` · closed {c.get('closed')}",
+             "", "**No Java reimplementation occurred.** The business logic remains in the PostgreSQL function, "
+             "called through PostGraphile. This unit is not counted as Java-migrated.",
+             "", "## Strategy",
+             f"- Decision: {st.get('decision')} (user-granted scope approval {st.get('approval')}, {st.get('decided')})",
+             f"- Rationale: {st.get('rationale')}",
+             "", "## Approved architecture exception",
+             f"- {exc.get('summary')} (approval {exc.get('approval')})",
+             "", "## Invocation evidence",
+             f"- Map: {inv.get('evidence')} · status {inv.get('status')} · entry {inv.get('overall_entry')}",
+             f"- Paths in scope: {', '.join(inv.get('paths_in_scope') or []) or '-'} · remaining: "
+             f"{', '.join(inv.get('remaining_paths') or []) or 'none'}"]
+    for p in inv.get("paths") or []:
+        lines.append(f"  - {p.get('id')}: {p.get('entry')} {p.get('route') or p.get('detail') or ''} — "
+                     f"{p.get('mechanism')}, function fields {', '.join(p.get('function_fields') or []) or '-'} "
+                     f"({p.get('to')} → {p.get('from')})")
+    lines += ["", "## No-change evidence",
+              f"- {nc.get('claim')} (source {nc.get('source')})",
+              f"- Path files unchanged since {str(nc.get('base_sha'))[:10]}: {len(nc.get('files_unchanged') or [])}; "
+              f"scope empty; no database function change",
+              f"- Endpoint parity: {c.get('endpoint_parity')} (no baseline or comparison required)"]
+    return "\n".join(lines) + "\n"
+
+
+def cmd_closure_report(a, cfg):
+    svc, slug, man = require_active(cfg)
+    if man.get("phase") != CLOSED:
+        raise Fail(f"closure-report needs phase {CLOSED} (current {man.get('phase')})", zmlib.EXIT_USAGE)
+    text = closure_markdown(man)
+    dest = zmlib.endpoint_dir(svc, slug, cfg) / "reports" / "closure.md"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(text, encoding="utf-8")
+    event(cfg, "closure_report", detail=CLOSED)
+    return text
+
+
 def cmd_resume(a, cfg):
     svc, slug, man = require_active(cfg)
     repo = zmlib.app_repo(cfg)
@@ -872,6 +1354,31 @@ def build_parser():
     p.add_argument("--column")
     p.add_argument("--to")
     p.add_argument("--from", dest="frm")
+    p = sp.add_parser("parity-scenario", help="declare an endpoint-parity scenario + request template (v0.6.0)")
+    p.add_argument("--id", required=True, help="behavior-sheet id, e.g. B9 or E1")
+    p.add_argument("--expect", required=True, help='expected outcome, e.g. "200 success" or "417 empty result"')
+    p.add_argument("--request", required=True, help="JSON request template ({{fixture.KEY}} placeholders)")
+    p.add_argument("--effect", action="append", help="expected db effect table:insert|update|delete[:column]")
+    p.add_argument("--source", help="behavior sheet file:line")
+    p = sp.add_parser("parity-fixture-set", help="one controlled fixture set (one per capture; never reused blindly)")
+    p.add_argument("--name", required=True)
+    p.add_argument("--scenario", required=True)
+    p.add_argument("--role", required=True, choices=["baseline", "migrated"])
+    p.add_argument("--fixture", action="append", required=True, help="KEY=value (numeric id or UUID)")
+    p.add_argument("--marker", required=True, help="unique test-data marker")
+    p = sp.add_parser("parity-snapshot", help="read-only snapshot SQL template (zmig_table, zmig_id, zmig_row)")
+    p.add_argument("--file", required=True)
+    p = sp.add_parser("parity-write-tables", help="tables written by the function, nested functions and triggers")
+    p.add_argument("--tables", required=True)
+    p.add_argument("--source", required=True, help="db_objects evidence backing the list")
+    p = sp.add_parser("parity-normalization", help="explicit normalization rules (fixed before the baseline)")
+    p.add_argument("--file", required=True)
+    p = sp.add_parser("record-exception", help="approved architecture exception: logic stays in PostgreSQL (v0.7.0)")
+    p.add_argument("--summary", required=True)
+    p = sp.add_parser("record-no-change", help="verified evidence that no app-code/db-function change is needed")
+    p.add_argument("--claim", required=True)
+    p.add_argument("--source", required=True)
+    sp.add_parser("closure-report", help=f"report for a {CLOSED} unit ({CLOSED_LABEL})")
     return ap
 
 
@@ -882,7 +1389,11 @@ COMMANDS = {"init": cmd_init, "activate": cmd_activate, "status": cmd_status, "s
             "record-side-effect": cmd_record_side_effect, "resume": cmd_resume, "attach": cmd_attach,
             "classify": cmd_classify, "register-fixture": cmd_register_fixture, "set-cleanup": cmd_set_cleanup,
             "add-expected-effect": cmd_add_expected_effect, "decide-strategy": cmd_decide_strategy,
-            "set-invocation": cmd_set_invocation, "set-path-scope": cmd_set_path_scope}
+            "set-invocation": cmd_set_invocation, "set-path-scope": cmd_set_path_scope,
+            "parity-scenario": cmd_parity_scenario, "parity-fixture-set": cmd_parity_fixture_set,
+            "parity-snapshot": cmd_parity_snapshot, "parity-write-tables": cmd_parity_write_tables,
+            "parity-normalization": cmd_parity_normalization, "record-exception": cmd_record_exception,
+            "record-no-change": cmd_record_no_change, "closure-report": cmd_closure_report}
 
 
 def main(argv=None):

@@ -27,7 +27,8 @@ Unit tests: <run_tests.sh summary line>.
 - Input mapping: <param → input field (type, nullability)> · Output mapping: <payload field → DTO field>
 - Side effects: <tables, trigger effects (UPDATE OF …), external calls>
 - Transaction assumptions: <one request / several requests; multi-root-field ASSUMPTION>
-- Validation level: <static | unit-only | dev-mutation> · live test: <not run (why) | plan hash, fixtures, cleanup status>
+- Validation phase <phase> · live test <plan hash, fixtures and cleanup status or reason pending>
+- REST write evidence for each scenario <env, code refs, fixture sets, legacy and migrated capture hashes, comparison hash, normalization, cleanup status>
 - Outstanding approvals: <list> | none
 
 ## Review

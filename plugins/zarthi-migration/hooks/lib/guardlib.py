@@ -172,6 +172,7 @@ LOCAL_SCRIPTS = {"inventory.py", "check_variables.py", "check_mutation.py", "aud
 GATED_SCRIPTS = {"introspect.py": "net_read", "gql_replay.py": "net_read", "sql_readonly.py": "db_read",
                  "db_objects.py": "db_read"}
 MUTATION_SCRIPT = "gql_mutation_test.py"
+PARITY_SCRIPT = "endpoint_parity.py"
 GIT_ALLOW = {"status", "diff", "log", "show", "rev-parse", "ls-files", "grep", "fetch", "blame", "merge-base"}
 GIT_DENY = {"push", "reset", "clean", "rebase", "checkout", "switch", "restore", "stash", "commit", "add",
             "rm", "mv", "config", "apply", "am", "cherry-pick", "merge", "revert", "pull", "tag", "update-ref",
@@ -518,6 +519,30 @@ def classify_bash(raw, inp, cfg):
                                    "--plan, show the user the plan, and wait for `approve <id>`")
                 return Verdict("allow", "approval_write_test",
                                f"{name} --execute: approval {a['id']} (write_test); the script verifies the exact plan",
+                               {"approval": a["id"]})
+            if name == PARITY_SCRIPT:
+                sub = sargs[0] if sargs else ""
+                if sub in ("plan", "compare"):
+                    return Verdict("allow", "plugin_script", f"{name} {sub} (no network, no database)")
+                if sub == "verify-reset":
+                    return gated("db_read", _opt_value(sargs, "--db-env") or "dev", inp, cfg, f"{name} verify-reset")
+                if sub != "capture":
+                    return Verdict("deny", "parity_usage", f"{name} subcommands: plan | capture | compare | verify-reset")
+                if inp.get("agent_type") or inp.get("agent_id"):
+                    return Verdict("deny", "parity_subagent", "a write endpoint call runs only from the main session, "
+                                                              "never from a subagent (parity-runner stays read-only)")
+                target = _opt_value(sargs, "--target")
+                if not target:
+                    return Verdict("deny", "missing_target", f"{name} capture needs --target <name>")
+                # the script re-checks the exact action hash; never create a hashless request here
+                a = zmlib.find_approval("endpoint_write", env=target, endpoint=zmlib.active_endpoint_key(cfg),
+                                        session_id=inp.get("session_id"), cfg=cfg)
+                if not a:
+                    return Verdict("deny", "needs_endpoint_write",
+                                   f"{name} capture needs a granted endpoint_write for this exact plan: run `{name} "
+                                   "plan`, show the user the plan, and wait for `approve <id>`")
+                return Verdict("allow", "approval_endpoint_write",
+                               f"{name} capture: approval {a['id']} (endpoint_write); the script verifies the exact plan",
                                {"approval": a["id"]})
         return Verdict("deny", "interpreter",
                        "python only as `python3 -I <plugin>/scripts/<script>.py ...` for plugin scripts")

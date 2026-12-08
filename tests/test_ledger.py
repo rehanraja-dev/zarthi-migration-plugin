@@ -149,6 +149,13 @@ class Ledger(GuardEnv):
         # v0.3.0: the classification replaces the never-set has_write_paths flag
         m["classification"] = {"operation": "mutation", "write_kind": "single-step"}
         zmlib.write_manifest("objectives", self.slug, m, self.cfg)
+        # v0.6.0: a REST write endpoint needs endpoint parity; unit-only stays for non-REST write units only
+        self.assertEqual(self.run_l("set-phase", "validated:unit-only", "--reason", "write endpoint")[0], 1)
+        m = self.man()
+        m["unit"] = {"kind": "function", "id": "fn:app_x"}
+        m["invocation"] = {"paths": [{"id": "P1", "entry": "scheduled-job"}]}
+        m["deviations"] = [{"id": "D1", "status": "approved", "summary": "endpoint parity not applicable: scheduled job"}]
+        zmlib.write_manifest("objectives", self.slug, m, self.cfg)
         self.assertEqual(self.run_l("set-phase", "validated:unit-only", "--reason", "write endpoint")[0], 1)  # no static
         self.run_l("add-evidence", "--claim", "check_mutation clean", "--level", "VERIFIED", "--kind", "static")
         self.assertEqual(self.run_l("set-phase", "validated:unit-only", "--reason", "write endpoint")[0], 0)

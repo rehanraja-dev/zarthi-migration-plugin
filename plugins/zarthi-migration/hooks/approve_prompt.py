@@ -15,29 +15,52 @@ def context(text):
     return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}
 
 
-def main(inp):
-    m = PROMPT_RE.match(str(inp.get("prompt") or ""))
-    if not m:
-        return None
-    cfg = guardlib.load_cfg()
-    if not cfg:
-        return None
-    verb, aid = m.group(1).lower(), m.group(2).lower()
+def parse_commands(prompt):
+    commands = {}
+    for line in prompt.splitlines():
+        command = line.strip()
+        if not command:
+            continue
+        if command.startswith("`") and command.endswith("`"):
+            command = command[1:-1]
+        match = PROMPT_RE.fullmatch(command)
+        if not match:
+            return {}
+        verb, aid = (item.lower() for item in match.groups())
+        if aid in commands and commands[aid] != verb:
+            return {}
+        commands[aid] = verb
+    return commands
+
+
+def resolve_command(aid, verb, inp, cfg):
     pending = zmlib.approvals_dir(cfg) / "pending" / f"{aid}.json"
     if not pending.exists():
         if guardlib.is_active(cfg, inp.get("cwd") or os.getcwd()):
-            return context(f"approval {aid}: no pending approval with that id (already granted, denied or unknown)")
+            return f"approval {aid}: no pending approval with that id (already granted, denied or unknown)"
         return None
     sess = inp.get("session_id")
     if verb == "approve":
         a = zmlib.grant_approval(aid, "user-prompt", session_id=sess, cfg=cfg)
         zmlib.append_event(cfg=cfg, actor="user", event="approval_granted", session_id=sess,
                            decision="allow", rule=a.get("class"), endpoint=a.get("endpoint"), detail=f"id={aid}")
-        return context(f"approval {aid} ({a.get('class')}) granted until {a.get('expires')}")
+        return f"approval {aid} ({a.get('class')}) granted until {a.get('expires')}"
     a = zmlib.move_approval(aid, "pending", "denied", cfg)
     zmlib.append_event(cfg=cfg, actor="user", event="approval_denied", session_id=sess, decision="deny",
                        rule=a.get("class"), endpoint=a.get("endpoint"), detail=f"id={aid}")
-    return context(f"approval {aid} ({a.get('class')}) denied by the user; do not retry that action")
+    return f"approval {aid} ({a.get('class')}) denied by the user; do not retry that action"
+
+
+def main(inp):
+    commands = parse_commands(str(inp.get("prompt") or ""))
+    if not commands:
+        return None
+    cfg = guardlib.load_cfg()
+    if not cfg:
+        return None
+    results = [resolve_command(aid, verb, inp, cfg) for aid, verb in commands.items()]
+    message = "\n".join(result for result in results if result)
+    return context(message) if message else None
 
 
 if __name__ == "__main__":

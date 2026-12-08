@@ -60,16 +60,25 @@ Run `resume`, perform exactly one step, and stop at the next approval moment or 
 |---|---|---|
 | planned | start | none |
 | traced | analyze | `behavior-sheet.md` exists, non-empty |
-| mapped | analyze | live mapping + feasibility done, scope granted and applied |
+| mapped | analyze | scope granted and applied, live mapping and feasibility complete, and a verified legacy baseline for each REST write scenario |
 | implemented | implement | `audit_diff.py --endpoint` exit 0 recorded in evidence |
 | validated | validate | query endpoints only: `replay` VERIFIED + unit tests (or approved waiver) |
-| validated:unit-only | validate | `unit-tests` + `--reason`; mutation/mixed also `static` (+ `replay` for mixed) |
-| validated:dev-mutation | validate | mutation/mixed: `static` + `unit-tests` + `dev-mutation` VERIFIED |
+| validated:endpoint-parity | validate | REST writes: VERIFIED static checks, unit tests and endpoint comparison for every scenario. Mixed units also need read replay |
+| validated:unit-only | validate | Unit tests and a reason. For writes with approved non-REST deviation, also static checks and read replay if mixed |
+| validated:dev-mutation | validate | Writes with approved non-REST deviation: VERIFIED static checks, unit tests and direct dev mutation. Mixed units also need read replay |
 | reviewed | review step below | evidence kind `review` |
 | pr | report-and-pr (user runs `/zarthi-migration:report-and-pr`) | phase `reviewed` |
 | done | user confirms merge | none |
+| closed:no-change | separate terminal state (not a step above) | approved keep-function strategy + rationale, approved architecture exception, complete invocation map, explicit path scope, every in-scope path already calls the function through PostGraphile, verified no-change evidence, empty scope, parity `exempt-no-change` |
 
 All validated phases, `reviewed` and `pr` also need every deviation decided.
+
+**closed:no-change** (keep-function unit with nothing to change; `references/function-centric.md`):
+`ledger.py record-exception --summary "..."` (scope grant) → `ledger.py record-no-change --claim
+"..." --source "<file:line>"` (checks the path files are unchanged since base and the scope is empty)
+→ `ledger.py set-phase closed:no-change` → `ledger.py closure-report`. It is reported as
+"PostgreSQL-backed (approved exception)", never as Java-migrated, and never walks the
+mapped → implemented → validated → reviewed → pr phases. No PR (nothing changed).
 Side states from any phase: `hold:decision`, `blocked:db`, `blocked:approval-required`,
 `blocked:cleanup-not-defined`, `failed`, `rejected`, `superseded`
 (`ledger.py set-phase hold:decision --reason "<why>"`). `ledger.py status` shows the operation
@@ -103,8 +112,11 @@ script checks the gate and writes history. If it refuses, produce the missing ev
 6. `write_test` before any live dev mutation: single use, for the exact plan printed by
    `gql_mutation_test.py --plan` (`references/mutation-validation.md`). Disabled unless the user
    enabled it in config; never for staging or production.
-7. Deviation decisions (`set-deviation <id> approved|rejected` needs `scope`).
-8. `push`.
+7. `endpoint_write` for each baseline or migrated HTTP capture. Show the JSON plan, wait for its
+   single-use grant, and confirm `db_read` for the before/after snapshots. See
+   `${CLAUDE_PLUGIN_ROOT}/references/endpoint-parity.md`.
+8. Deviation decisions (`set-deviation <id> approved|rejected` needs `scope`).
+9. `push`.
 
 The script prints the id and the exact grant text. Show it verbatim. The user types
 `approve <id>` (or `deny <id>`) in chat, or runs `python3 <plugin>/scripts/approve.py grant <id>`

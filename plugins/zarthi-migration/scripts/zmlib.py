@@ -28,6 +28,7 @@ import json
 import os
 import re
 import secrets as _secrets
+import subprocess
 import sys
 from pathlib import Path
 
@@ -40,7 +41,7 @@ EXIT_APPROVAL = 77
 EXIT_BLOCKED = 78   # a safety precondition is not met (live mutation tests)
 
 APPROVAL_CLASSES = ("scope", "db_read", "net_read", "net_build", "contract_edit", "infra_edit",
-                    "shared_client_edit", "db_object_edit", "push", "write_test")
+                    "shared_client_edit", "db_object_edit", "push", "write_test", "endpoint_write")
 REUSABLE_CLASSES = ("db_read", "net_read", "net_build")   # until expiry; all others single use
 
 DEFAULTS = {
@@ -1015,6 +1016,151 @@ def manifest_allows_commit(rel, manifest) -> bool:
         return True
     ctrl = manifest.get("controller") or {}
     return bool(manifest.get("controller_switch") and ctrl.get("file") == rel)
+
+
+# ----------------------------------------------------------------------------- endpoint parity (v0.6.0)
+# Shared by ledger.py (phase gates), guard_edit.py (no app-code edit before the baseline) and
+# endpoint_parity.py. A write unit reached through a REST endpoint must have a captured legacy HTTP
+# baseline per scenario before implementation, and a passing migrated-vs-baseline comparison to validate.
+
+PARITY_NA_PREFIX = "endpoint parity not applicable"
+
+
+def _approved_deviation(manifest, prefix):
+    return any(d.get("status") == "approved" and str(d.get("summary", "")).lower().startswith(prefix)
+               for d in manifest.get("deviations") or [])
+
+
+def in_scope_paths(manifest):
+    """Invocation paths this unit changes: paths_in_scope, else every live path (conservative)."""
+    paths = [p for p in ((manifest.get("invocation") or {}).get("paths") or []) if not p.get("possibly_dead")]
+    scope = manifest.get("paths_in_scope")
+    return [p for p in paths if p.get("id") in scope] if scope else paths
+
+
+def parity_status(manifest):
+    """not-required (query) | exempt-no-change (keep-function on paths that already call the function) |
+    required (write unit with a REST path in scope) | not-applicable-approved | not-applicable-unapproved."""
+    op = ((manifest.get("classification") or {}).get("operation")) or "query"
+    if op == "query":
+        return "not-required"
+    unit_kind = (manifest.get("unit") or {}).get("kind") or "endpoint"
+    paths = in_scope_paths(manifest)
+    strategy = (manifest.get("strategy") or {}).get("decision")
+    if strategy == "keep-function" and paths and all(p.get("function_backed") for p in paths):
+        return "exempt-no-change"
+    rest = unit_kind == "endpoint" or any(p.get("entry") == "rest-endpoint" for p in paths)
+    if rest:
+        return "required"
+    return "not-applicable-approved" if _approved_deviation(manifest, PARITY_NA_PREFIX) else "not-applicable-unapproved"
+
+
+def _parity(manifest):
+    return manifest.get("endpoint_parity") or {}
+
+
+def parity_scenarios(manifest):
+    return sorted((_parity(manifest).get("scenarios") or {}).keys())
+
+
+def parity_expected_status(scenario):
+    """Scenario descriptions begin with the exact HTTP status (e.g. '200 success')."""
+    status = re.match(r"([1-5][0-9]{2})(?:\s|$)", scenario.get("expect", "").strip())
+    return int(status.group(1)) if status else None
+
+
+def parity_definition(manifest, scenario):
+    ep = _parity(manifest)
+    definition = {
+        "scenario": (ep.get("scenarios") or {}).get(scenario),
+        "snapshot": (ep.get("snapshot") or {}).get("sha256"),
+        "normalization": (ep.get("normalization") or {}).get("sha256"),
+        "write_tables": ep.get("write_tables") or [],
+    }
+    return hashlib.sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest()
+
+
+def parity_captures(manifest, scenario):
+    """Verified captures of the current definition, ordered from oldest to newest."""
+    definition = parity_definition(manifest, scenario)
+    return [cap for cap in _parity(manifest).get("captures") or []
+            if cap.get("scenario") == scenario and cap.get("verified") and cap.get("definition") == definition]
+
+
+def parity_baseline_matches(capture, scenario):
+    return (capture.get("role") == "baseline" and capture.get("effects_pass")
+            and parity_expected_status(scenario) == capture.get("status")
+            and (scenario.get("effects") or capture.get("changes_count") == 0))
+
+
+def baseline_missing(manifest):
+    """Scenarios without a verified baseline for the current definition."""
+    scenarios = parity_scenarios(manifest)
+    if not scenarios:
+        return ["<no scenarios declared>"]
+    declared = _parity(manifest)["scenarios"]
+    return [s for s in scenarios if not any(
+        parity_baseline_matches(c, declared[s]) for c in parity_captures(manifest, s)
+    )]
+
+
+def parity_worktree(cfg, manifest):
+    """Hash the contents of changed files in scope, plus their paths and deletions."""
+    repo = app_repo(cfg)
+    names = set()
+    for args in (("diff", "--no-ext-diff", "--name-only", "-z", "HEAD"),
+                 ("ls-files", "--others", "--exclude-standard", "-z")):
+        output = subprocess.check_output(["git", "-C", str(repo), *args], stderr=subprocess.PIPE, timeout=10)
+        names.update(os.fsdecode(output).split("\0"))
+    changes = {}
+    for name in sorted(n for n in names if n and manifest_allows_commit(n, manifest)):
+        path = repo / name
+        if path.is_symlink():
+            changes[name] = {"link": os.readlink(path)}
+        elif path.is_file() and path.resolve().is_relative_to(repo.resolve()):
+            with path.open("rb") as source:
+                changes[name] = hashlib.sha256(source.read()).hexdigest()
+        elif not path.exists():
+            changes[name] = None
+        else:
+            raise OSError("cannot fingerprint in-scope path " + name)
+    return hashlib.sha256(json.dumps(changes, sort_keys=True).encode()).hexdigest() if changes else ""
+
+
+def parity_missing(manifest, code_ref=None, worktree=None):
+    """Scenarios without a passing comparison of their latest captures."""
+    ep = _parity(manifest)
+    scenarios = parity_scenarios(manifest)
+    if not scenarios:
+        return ["<no scenarios declared>"]
+    missing = []
+    for scenario in scenarios:
+        captures = {cap["role"]: cap for cap in parity_captures(manifest, scenario)}
+        latest = next((c for c in reversed(ep.get("comparisons") or []) if c.get("scenario") == scenario), {})
+        attempted = {cap["role"]: cap for cap in ep.get("captures") or [] if cap.get("scenario") == scenario}
+        expected = parity_expected_status(ep["scenarios"][scenario])
+        if (not latest.get("pass") or captures != attempted or len(captures) != 2 or expected is None
+                or any(cap.get("status") != expected for cap in captures.values())
+                or latest.get("baseline") != captures["baseline"]["id"]
+                or latest.get("migrated") != captures["migrated"]["id"]
+                or (code_ref and not code_ref.startswith(latest.get("code_ref") or "-"))
+                or (worktree is not None and latest.get("worktree") != worktree)):
+            missing.append(scenario)
+    return missing
+
+
+def implementation_blocker(manifest):
+    """Why app code may not be edited yet for this unit (None = no parity blocker)."""
+    st = parity_status(manifest)
+    if st == "not-applicable-unapproved":
+        return ("write unit without a REST path in scope: endpoint parity cannot be captured; the user must "
+                "approve a deviation starting 'endpoint parity not applicable: <entry kind, why>'")
+    if st == "required":
+        missing = baseline_missing(manifest)
+        if missing:
+            return ("legacy endpoint baseline missing for scenario(s) %s: capture it with endpoint_parity.py "
+                    "(plan -> approve -> capture, role baseline) before any implementation" % ", ".join(missing))
+    return None
 
 
 # ----------------------------------------------------------------------------- CLI for shell scripts

@@ -11,9 +11,10 @@ verbatim and stop until they answer. Scope proposals use `ledger.py propose-scop
 which creates a pending `scope` approval.
 
 ## Grant (user only)
-1. In chat: `approve <id>` (`deny <id>` to refuse), without a leading `/`. The `UserPromptSubmit` hook
-   moves pending → granted. Pattern: `^\s*/?(?:zarthi-migration:)?(approve|deny)\s+([a-f0-9]{6,12})\s*$`
-   (case-insensitive). Any other wording grants nothing.
+1. In chat, send `approve <id>` or `deny <id>`. To handle multiple requests, put each command
+   on its own line. Inline backticks are optional. Keep the message limited to approval commands.
+   The `UserPromptSubmit` hook records each decision. A message containing prose or conflicting
+   commands for one ID leaves the approvals pending.
 2. In the user's own terminal: `python3 <plugin>/scripts/approve.py grant <id>` (also `list`,
    `deny`, `revoke`). The Bash guard always denies `approve.py` when Claude runs it.
 
@@ -31,10 +32,14 @@ Expiry: `approval_ttl_minutes` (default 240). Scripts re-check approvals and con
 | `db_object_edit` | one exact edit to `*.sql`, `db/migration/**`, `functions/**`, `policies/**` | single use |
 | `push` | one `git_safe.sh push` | single use |
 | `net_build` | `run_tests.sh --online` (public Maven artifacts) | until expiry |
-| `write_test` | one live write test with a recorded cleanup | single use |
+| `write_test` | one direct GraphQL mutation with a recorded cleanup plan | single use |
+| `endpoint_write` | one legacy or migrated HTTP call bound to the displayed plan, target, fixture set, code ref, snapshots and cleanup | single use |
 
 Edit classes bind to `action_hash` = sha256 of `file_path + "\0" + old + "\0" + new` (Write: of the
 full new content). A changed edit needs a new approval.
+
+Run `endpoint_parity.py plan ... --json` and show the sanitized plan before asking the user for
+`endpoint_write`. Capture also requires `db_read` for the database environment in that plan.
 
 ## Exit codes that mean "ask"
 - `77` approval missing or expired: request it, show the grant text, wait.

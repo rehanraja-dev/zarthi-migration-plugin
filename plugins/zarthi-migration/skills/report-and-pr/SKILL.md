@@ -7,6 +7,9 @@ disable-model-invocation: true
 # report-and-pr
 
 Precondition: phase `reviewed`. Script form and drafts dir as in `migrate`.
+A `closed:no-change` unit has no PR: its report is `ledger.py closure-report` ("PostgreSQL-backed
+(approved exception)", no Java reimplementation). Never present it as a migration or count it as
+Java-migrated in a summary.
 
 ## 1. Collect from the ledger
 `ledger.py status --json`. Take: endpoint, style, `base_sha`, phase history, evidence (claims,
@@ -26,6 +29,8 @@ Fill `${CLAUDE_PLUGIN_ROOT}/references/templates/final-report.md` into `drafts/.
   `classification`, `mutation_fields`, `mutation_test` and evidence — database function(s), GraphQL
   field, document and operation, input/output mappings, side effects (incl. triggers), transaction
   assumptions, validation level reached (`ledger.py status`), deviations, outstanding approvals.
+  For REST writes, also include each scenario's legacy capture, migrated capture and comparison
+  hashes, environment, code refs, fixture sets, normalization and cleanup status.
 Attach: `ledger.py add-evidence --kind check --level VERIFIED --claim "final report" --source "report-and-pr" --file <drafts>/final.md`.
 
 ## 3. PR body

@@ -12,7 +12,9 @@ python3 -I ${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py add-evidence --claim "<claim>
 `--file` copies F into the endpoint's `evidence/` and records its sha256.
 Kinds gate phases: `implemented` needs a passing `audit_diff.py` record; `validated` needs a `replay`
 entry at `VERIFIED`; `validated:unit-only` needs `unit-tests` plus `--reason`; `reviewed` needs `review`.
-Never hand-write a `replay` entry: `gql_replay.py` records it.
+The scripts record their own evidence. `gql_replay.py` records read replay. `endpoint_parity.py`
+records the legacy HTTP capture as `endpoint-baseline`, logs both captures with their hashes,
+and records `endpoint-parity` VERIFIED after a passing comparison.
 
 ## Parity baseline strength (strongest first)
 1. **Real legacy endpoint**: the legacy REST response for the same input on the same env, captured
@@ -43,4 +45,5 @@ State the level used in the report. A weaker level than available is a finding.
 
 ## Side effects
 Any action that changed data on an env: `ledger.py record-side-effect` with env, what, ids, cleanup.
-Write tests need a `write_test` approval and a cleanup plan before running.
+Direct GraphQL mutation tests need `write_test`. REST write captures need `endpoint_write`.
+Both require a reversible cleanup plan and a `db_read` grant for before and after snapshots.

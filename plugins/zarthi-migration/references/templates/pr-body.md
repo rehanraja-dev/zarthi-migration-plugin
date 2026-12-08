@@ -12,7 +12,8 @@ Task: <task-branch> · Base sha: <sha8>
 - Replay on <env>: <pass>/<total> (sample <N>; baseline: <real legacy endpoint | read-only harness | emulated SQL>)
 - Edge cases: <list with result>
 - Unit tests: <summary line>
-- Write path: <n/a | validated:unit-only — reason>
+- Write validation <phase | n/a>
+- REST write comparisons <scenario, report hash, capture hashes, cleanup status | n/a>
 
 ### Deviations from legacy
 - <none | D<n> summary — approved by user>

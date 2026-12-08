@@ -529,6 +529,43 @@ def build_inventory(cfg, ref=None, only_service=None, include_prs=True):
             "counts": counts, "rows": rows, "warnings": warnings}
 
 
+CLOSED_LABEL = "PostgreSQL-backed (approved exception)"
+
+
+def ledger_function_phases(cfg):
+    """function name -> terminal phase (done | closed:no-change) of its ledger unit (v0.7.0)."""
+    out = {}
+    try:
+        root = zmlib.ledger_root(cfg) / "endpoints"
+        for p in sorted(root.glob("*/*/manifest.json")) if root.is_dir() else []:
+            m = zmlib.read_json(p, {})
+            name = (m.get("function") or {}).get("name")
+            if name and m.get("phase") in ("done", "closed:no-change"):
+                out[name] = m["phase"]
+    except Exception:
+        pass
+    return out
+
+
+def function_totals(rows):
+    """Completion metrics. A closed:no-change (PostgreSQL-backed exception) is never Java-migrated,
+    and a function-backed function is never migrated."""
+    t = {"java_migrated": 0, "postgresql_backed_exception": 0, "function_backed_open": 0,
+         "legacy_or_partial": 0, "needs_check": 0}
+    for r in rows:
+        if r.get("closure"):
+            t["postgresql_backed_exception"] += 1
+        elif r.get("ledger_phase") == "done" or r["status"] == "migrated":
+            t["java_migrated"] += 1
+        elif r["status"] == "function-backed":
+            t["function_backed_open"] += 1
+        elif r["status"] in ("legacy", "partial"):
+            t["legacy_or_partial"] += 1
+        else:
+            t["needs_check"] += 1
+    return t
+
+
 def function_backlog(args):
     """v0.4.0: backlog per database function (status from its invocation map), endpoint-independent."""
     import csv
@@ -550,6 +587,7 @@ def function_backlog(args):
         print("config error: %s" % exc, file=sys.stderr)
         return zmlib.EXIT_USAGE
     rows = []
+    phases = ledger_function_phases(cfg)
     for name in names:
         tracer = tc.Tracer(tc.Repo(zmlib.app_repo(cfg), args.ref), function_field_patterns=cfg.get("function_field_patterns"))
         ns = argparse.Namespace(function=name, gql_field=None, document=None, method=None, endpoint=None)
@@ -560,21 +598,31 @@ def function_backlog(args):
             print("environment unavailable: %s" % exc, file=sys.stderr)
             return zmlib.EXIT_ENV
         res = tc.summarize(paths, meta, tracer.notes)
-        rows.append({"function": name, "status": res["status"], "start": res["start_allowed"],
+        lph = phases.get(name.split("(")[0].split(".")[-1])
+        closure = lph == "closed:no-change"
+        rows.append({"function": name, "status": res["status"],
+                     "start": "no (closed: %s)" % CLOSED_LABEL if closure else
+                              ("no (done in the ledger)" if lph == "done" else res["start_allowed"]),
+                     "closure": CLOSED_LABEL if closure else None, "ledger_phase": lph,
                      "function_backed_paths": res["function_backed_paths"],
                      "overall_entry": res["overall_entry"],
                      "paths": len(paths), "possibly_dead": len(res["possibly_dead_paths"]),
                      "services": res["services"], "rest_endpoints": sorted({p["entry"]["detail"] for p in paths
                                                                           if p["entry"]["kind"] == "rest-endpoint"})})
+    totals = function_totals(rows)
     _event(event="inventory_functions", detail="functions=%d" % len(rows))
     if args.json:
-        print(json.dumps({"functions": rows}, indent=1))
+        print(json.dumps({"functions": rows, "totals": totals}, indent=1))
     else:
         print("function | status | start | entry | paths (dead) | services | rest endpoints (optional)")
         for r in rows:
-            print("%s | %s | %s | %s | %d (%d) | %s | %s" % (r["function"], r["status"], r["start"], r["overall_entry"],
-                                                            r["paths"], r["possibly_dead"], ",".join(r["services"]) or "-",
-                                                            "; ".join(r["rest_endpoints"]) or "-"))
+            print("%s | %s%s | %s | %s | %d (%d) | %s | %s" % (
+                r["function"], r["status"], " — %s" % r["closure"] if r["closure"] else "", r["start"],
+                r["overall_entry"], r["paths"], r["possibly_dead"], ",".join(r["services"]) or "-",
+                "; ".join(r["rest_endpoints"]) or "-"))
+        print("totals: java-migrated %(java_migrated)d · %(label)s %(postgresql_backed_exception)d (not Java-migrated) · "
+              "function-backed open %(function_backed_open)d · legacy/partial %(legacy_or_partial)d · "
+              "needs check %(needs_check)d" % dict(totals, label=CLOSED_LABEL))
         if any(r["status"] == "function-backed" or r["function_backed_paths"] for r in rows):
             print("function-backed = called through a PostGraphile function field: transport moved, logic still in "
                   "PostgreSQL (not migrated; keep-function vs reimplement-java is the user's decision)")

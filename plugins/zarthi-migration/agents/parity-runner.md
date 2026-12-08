@@ -20,8 +20,9 @@ Read only the input files the caller names and the evidence files the scripts pr
 - Exit `75` (network/DB/VPN down) → stop after one attempt; return the error line.
 - Exit `2` → fix your argument form once; then report.
 - `gql_replay.py` refuses mutations/subscriptions: report it, do not try another route.
-- You never run `gql_mutation_test.py` (any mode) or any other write. The Bash guard denies live
-  mutations to every subagent; live dev mutation tests belong to the main session only.
+- You never run `gql_mutation_test.py` (any mode), `endpoint_parity.py capture` or any other write.
+  The Bash guard denies them to every subagent; live writes and endpoint-parity captures belong to
+  the main session only. Run only the read-only commands listed above.
 - Never print, echo or quote secrets, headers or the app key. Never paste full result sets.
 - Comparison is the script's typed, NULL-safe JSON compare. Never produce CSV comparisons.
 - Sampling: use the caller's `--sample` (default 300). Full population only if the caller says so.

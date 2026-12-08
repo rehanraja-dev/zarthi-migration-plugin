@@ -30,6 +30,12 @@ def decide(inp):
     decision, reason = None, ""
     if tier == "outside":
         return None
+    blocker = zmlib.implementation_blocker(manifest) if manifest else None
+    if blocker and rule != "drafts_dir" and tier != "deny":
+        # v0.6.0: a write unit's app code stays untouched until its legacy endpoint baseline exists
+        decision, reason = "deny", f"{rel}: {blocker}"
+        guardlib.log(inp, cfg, event="guard_edit", tool=tool, decision=decision, rule="baseline_required", path=rel)
+        return guardlib.pretool_output(decision, reason)
     if tier == "deny":
         decision, reason = "deny", f"{rel} is protected ({rule}); edits to secrets, the ledger, the plugin " \
                                    f"and .claude/settings are never allowed"

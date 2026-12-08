@@ -1,6 +1,6 @@
 ---
 name: validate
-description: Validate a migrated Zarthi endpoint for legacy parity at phase implemented. Compile, variable checks, unit tests, approved read-only replays, edge cases, regression; sets validated or validated:unit-only.
+description: Validate a migrated Zarthi endpoint for legacy parity at phase implemented. Compile, variable checks, unit tests, approved read-only replays, edge cases, regression, and for write endpoints the migrated-vs-legacy HTTP endpoint comparison; sets validated, validated:endpoint-parity or validated:unit-only.
 ---
 
 # validate
@@ -81,12 +81,26 @@ tools, approvals and refusals. In short:
    `--execute` from the main session (never a subagent). Refusal → set the suggested side state
    (`blocked:cleanup-not-defined`, `blocked:approval-required`) or stay at unit-only.
 
+## Endpoint parity (write units with a REST path in scope — mandatory)
+Read `${CLAUDE_PLUGIN_ROOT}/references/endpoint-parity.md`. For every scenario: confirm the
+migrated fixture set is prepared (equivalent to the baseline set) and the service was built from
+the current working tree. Pass the branch HEAD as the code ref,
+then `endpoint_parity.py plan --role migrated --fixture-set <B> --target <t> --code-ref <HEAD> --json` →
+show the plan → wait for `approve <id>` → `endpoint_parity.py capture ...` (main session only) →
+`endpoint_parity.py compare --scenario <S>`. A difference is a finding: record the cause, fix within
+scope, prepare a new fixture set (never replay a used one), capture and compare again. Remind the
+user to apply the printed cleanup plans. Unit tests and live GraphQL mutation tests do not
+replace this comparison.
+
 ## Advance
 - Query endpoint with a VERIFIED `replay` entry and all layers green: `ledger.py set-phase validated`.
 - Query endpoint, no live replay approved: `set-phase validated:unit-only --reason "replay not approved"`.
-- Mutation/mixed: `set-phase validated:unit-only --reason "<why no live mutation>"` (static +
-  unit-tests, + replay for mixed) or `set-phase validated:dev-mutation` (also dev-mutation evidence).
-  `validated` is refused for them.
+- Mutation/mixed with a REST path in scope: `set-phase validated:endpoint-parity` (static +
+  unit-tests + passing endpoint comparison for every scenario, + replay for mixed). `unit-only` and
+  `dev-mutation` are refused for them.
+- Mutation/mixed without a REST path (approved "endpoint parity not applicable" deviation):
+  `set-phase validated:unit-only --reason "<why no live mutation>"` or `validated:dev-mutation`.
+  `validated` is refused for write units.
 - Live mutation failed: `set-phase failed --reason "<cause>"`, fix, then back to implemented.
 - Env down (exit 75): `ledger.py set-phase blocked:db --reason "<what>"`; do not loop.
 

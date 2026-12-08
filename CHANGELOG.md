@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.7.0 — 2026-12-08 (closed:no-change)
+
+- New terminal state `closed:no-change` for a keep-function unit whose every in-scope path already
+  calls the database function through PostGraphile. It is a separate end state, not a shortcut through
+  mapped → implemented → validated → reviewed → pr, and stays distinct from `done`, `rejected` and
+  `superseded`.
+- Gate: user-approved keep-function strategy with rationale; approved architecture exception
+  (`ledger.py record-exception`, scope grant); complete invocation map (no unknown/not-referenced
+  status, no missing evidence); explicit path scope; no legacy, possibly-dead or unresolved in-scope
+  path; verified no-change evidence (`ledger.py record-no-change`: path files unchanged since base by
+  git, empty scope); no implementation evidence; endpoint parity `exempt-no-change` (no baseline).
+- Reporting: `ledger.py closure-report` ("PostgreSQL-backed (approved exception)", "No Java
+  reimplementation occurred", rationale, invocation evidence); `status` labels the unit;
+  `status --all` and `inventory.py --function` show completion totals where an approved exception is
+  never counted as Java-migrated.
+- Tests: 17 new (282 total).
+
+## 0.6.0 — 2026-12-08 (REST write parity)
+
+- Require a verified legacy HTTP baseline for each REST write scenario before implementation.
+- Add `endpoint_parity.py` to plan a capture, execute one approved dev HTTP request, compare
+  the responses and before/after database effects, and verify fixture resets.
+- Bind each single-use `endpoint_write` grant to the target, request, fixture set, code ref,
+  snapshot and reversible cleanup plan. Capture also needs `db_read`.
+- Add `validated:endpoint-parity` for REST writes with a passing comparison for every scenario
+  for the current commit and in-scope working tree. Read-only replay and direct GraphQL mutation
+  checks remain available.
+- Record fixture use, comparison reports, evidence hashes and cleanup status in the ledger.
+- Match each capture against the declared HTTP status. Scenarios without declared database
+  effects require zero changes. Fixture reset verification binds to the original database configuration.
+- Compare both sides of each changed database value, including nested JSON, and distinguish missing fields from null.
+- Accept multiple explicit approval commands in one chat message, one command per line.
+
 ## 0.5.0 — 2026-12-08 (function-backed classification)
 
 - Fix: a function called through its PostGraphile function field was reported `migrated` (only the

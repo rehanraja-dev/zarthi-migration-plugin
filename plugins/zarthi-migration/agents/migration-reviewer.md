@@ -58,7 +58,10 @@ Check:
   effects incl. triggers and `UPDATE OF` columns; transaction boundaries vs legacy (one request vs
   several; multi-root-field ASSUMPTION); error handling and partial-failure outcome; validation
   before first write; nested-write limits; validation evidence matches the level claimed
-  (`static`, `unit-tests`, `dev-mutation`) per `mutation-validation.md`; deviations recorded.
+  per `mutation-validation.md`. For REST writes, check every scenario's baseline and migrated
+  capture hashes, the passing endpoint comparison for the reviewed code ref, and coverage of
+  nested-function and trigger effects. Check every normalization and unresolved cleanup against
+  `endpoint-parity.md`.
 - Evidence: claims without a source are labelled ASSUMPTION.
 
 ## Output

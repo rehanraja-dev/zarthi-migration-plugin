@@ -1,6 +1,6 @@
 # Zarthi Migration Plugin for Claude Code
 
-**Version 0.5.0** · Claude Code plugin · Python standard library only · 235 tests
+**Version 0.7.0** · Claude Code plugin · Python standard library only
 
 A guarded, step-by-step workflow for moving Zarthi backend endpoints off `database-service`
 (JPA, called over HTTP through `GenericWebClientService`) and onto **PostGraphile V5** `.graphql`
@@ -83,13 +83,14 @@ Every rule in this plugin comes from a real incident during earlier migrations:
  analyze ─ legacy-tracer agent ─► behaviour sheet            (phase: traced)
           ├ live schema introspection        ◄── you: approve net_read
           ├ security + write-path decisions
-          └ feasibility report + scope proposal ◄── you: approve scope   (phase: mapped)
+          ├ feasibility report + scope proposal ◄── you: approve scope
+          └ REST writes: capture legacy HTTP and DB evidence ◄── you: approve endpoint_write
           ▼
  implement ─ documents, DTOs, service, controller switch, tests
           └ check_variables + audit_diff must pass               (phase: implemented)
           ▼
  validate ─ compile → unit tests → read-only replay vs legacy ◄── you: approve db_read
-          └ edge cases, regression                                (phase: validated)
+          └ REST writes: capture migrated HTTP and DB evidence, then compare (phase: validated:endpoint-parity)
           ▼
  migration-reviewer agent (independent)                           (phase: reviewed)
           ▼
@@ -220,6 +221,7 @@ variable). It holds **no secrets**.
 | `attribution_patterns` | Lines rejected in commit messages | `Co-Authored-By`, `Claude`, … |
 | `approval_ttl_minutes` | Lifetime of batch approvals | `240` |
 | `live_mutation_validation` | Level 3 live mutation tests: `enabled` (default `false`), `allowed_envs` (`["dev"]`), `allowed_hosts`, `denied_field_patterns` | off |
+| `endpoint_parity` | REST write capture: `enabled` (default `false`), named `targets`, `allowed_hosts`, selected response headers and optional auth environment variable | off |
 | `sample_size` | Rows compared per replay | `300` |
 
 **Secrets never go in the config.** The DB password is read by `psql` from `~/.pgpass`. The app
@@ -308,17 +310,20 @@ other callers). The unit cannot reach `mapped` until you decide. Details:
 
 ## Write endpoints and mutations
 
-Writes are validated in three levels (`references/mutation-validation.md`):
+A REST write migration starts by capturing the real legacy HTTP response for each scenario.
+After implementation, run the migrated endpoint against an equivalent fixture set. The plugin
+compares the status, selected headers, full response and database changes, including nested
+function and trigger effects. The ledger records the capture and report hashes. A passing
+comparison is required for `validated:endpoint-parity` on the current commit and in-scope working tree.
 
-1. **Static** — `check_mutation.py`: mutation fields exist, V5 `input:` argument and required input
-   fields, request/response DTO mapping, maintenance-function denylist.
-2. **Unit/contract** — mandatory, never waived for writes.
-3. **Live dev mutation** — `gql_mutation_test.py`, **disabled by default**. Only on dev, an allowlisted
-   host, scope-approved mutation fields, registered test fixtures, a reversible cleanup plan and
-   declared effects, with a single-use approval for the exact plan. Cleanup is printed, never run.
+Both captures use `endpoint_parity.py`, which is disabled by default. Each call needs its own
+`endpoint_write` grant, a controlled fixture set, a reversible cleanup plan and `db_read` for
+snapshots. The plugin records fixture use before making one HTTP call and prints the cleanup plan
+for you to apply. See [Endpoint parity](plugins/zarthi-migration/references/endpoint-parity.md).
 
-`gql_replay.py` still refuses every mutation. Enable level 3 only by editing your config
-(`live_mutation_validation.enabled`).
+Static checks and unit tests are required for writes. Direct GraphQL mutation tests remain
+available through `gql_mutation_test.py` on approved dev targets with a separate `write_test`
+grant. See [Mutation validation](plugins/zarthi-migration/references/mutation-validation.md).
 
 ## Commands and skills
 
@@ -344,14 +349,16 @@ Only `ledger.py set-phase` moves an endpoint, and it checks a gate each time.
 |---|---|
 | `planned` | — |
 | `traced` | behaviour sheet attached; non-endpoint units also need an invocation map |
-| `mapped` | feasibility recorded, scope approved and applied; function units need your strategy decision, a live invocation path and a path scope |
+| `mapped` | feasibility recorded, scope approved and applied; function units need your strategy decision, a live invocation path and a path scope. REST write scenarios need verified legacy HTTP baselines |
 | `implemented` | `audit_diff` clean (no file outside the scope) |
 | `validated` | query units: a passing live replay **and** unit tests (or an approved `tests waived` deviation) |
-| `validated:unit-only` | unit tests plus a reason; mutation units also static checks (and replay for mixed) |
-| `validated:dev-mutation` | mutation units: static + unit tests + a passing live dev mutation |
+| `validated:endpoint-parity` | REST writes: static checks, unit tests and a passing endpoint comparison for every scenario on the current commit. Mixed units also need read replay |
+| `validated:unit-only` | Unit tests and a reason. For writes with approved non-REST deviation, also static checks and read replay if mixed |
+| `validated:dev-mutation` | Writes with approved non-REST deviation: static checks, unit tests and a passing direct dev mutation. Mixed units also need read replay |
 | `reviewed` | review evidence recorded |
 | `pr` | phase `reviewed` |
 | `done` | you confirm the merge |
+| `closed:no-change` | separate end state for a keep-function unit whose in-scope paths already call the function through PostGraphile: your approved strategy and architecture exception, a complete invocation map, an explicit path scope and verified no-change evidence. Reported as **PostgreSQL-backed (approved exception)**, never as Java-migrated; no endpoint baseline needed |
 
 All validated phases, `reviewed` and `pr` also need every deviation decided. Side states from any
 phase: `hold:decision` (needs your call), `blocked:db` (environment down), `blocked:approval-required`,
@@ -361,7 +368,7 @@ phase: `hold:decision` (needs your call), `blocked:db` (environment down), `bloc
 
 Claude can **request** an approval; only **you** can grant it. Each request prints an id.
 
-- **In chat:** type `approve <id>` (or `deny <id>`) as its own message, without a leading `/`.
+- **In chat:** send `approve <id>` or `deny <id>`, with one command per line and no other text.
 - **In your own terminal:** `python3 <plugin>/scripts/approve.py grant <id>` (also `list`, `deny`,
   `revoke`). Use a real terminal window (VS Code's terminal or Terminal.app), not Claude's `!`
   shell. It asks you to **retype the id** and records nothing until you do.
@@ -374,7 +381,8 @@ Claude can **request** an approval; only **you** can grant it. Each request prin
 | `net_build` | `run_tests.sh --online` (public Maven artifacts) | 4 h |
 | `contract_edit`, `shared_client_edit`, `infra_edit`, `db_object_edit` | One exact edit to a protected file | one use |
 | `push` | One `git_safe.sh push` | one use |
-| `write_test` | One live write test with a recorded cleanup plan | one use |
+| `write_test` | One direct GraphQL mutation with a recorded cleanup plan | one use |
+| `endpoint_write` | One HTTP capture of a legacy or migrated REST write according to the displayed plan | one use |
 
 Typical endpoint: about four approvals (`net_read`, `scope`, `db_read`, `push`).
 
@@ -421,6 +429,7 @@ build · `77` approval missing.
 | `inventory.py` | Backlog from controller routing; work in flight on other refs/PRs (`--allow-in-progress` for pilots only); `--function` / `--functions-csv` for a function backlog | — |
 | `trace_callers.py` | Invocation map from any start (function, field, document, method, endpoint): paths, entry kinds, mechanisms, services, possibly-dead paths | — |
 | `check_mutation.py` | Level 1 static checks for mutation documents and response-DTO mapping | — |
+| `endpoint_parity.py` | Plan and capture REST write requests, compare responses and database changes, and verify fixture reset | `endpoint_write` + `db_read` for capture |
 | `gql_mutation_test.py` | Level 3 live dev mutation: `--plan`, then `--execute` (disabled by default, main session only) | single-use `write_test` + `db_read` |
 | `db_objects.py` | Read-only catalog: functions (volatility, writes, GraphQL exposure), definitions (secrets redacted), triggers, RLS policies | `db_read` |
 | `ledger.py` | Endpoint state: `init`, `activate`, `status`, `set-phase`, `add-evidence`, `attach`, `add-deviation`, `propose-scope`, `apply-scope`, `request-approval`, `resume` | scope changes need `scope` |
@@ -523,8 +532,8 @@ python3 -I <plugin>/scripts/gql_replay.py --env dev --doc <drafts>/all-meetings.
 - Disabling the plugin or using bypass permission modes removes or weakens the guards; the scripts
   still re-check approvals.
 - The Java method-level diff is a heuristic; files it can't parse fall back to "ask".
-- Live write parity isn't automated: write endpoints end at `validated:unit-only` unless you approve
-  a `write_test` with a cleanup plan.
+- REST write tests rely on the declared server commit, equivalent fixtures and snapshot SQL that
+  covers all changed tables. The user applies any cleanup and can verify the reset with the plugin.
 - Accuracy so far comes from one read-only pilot; more pilots (a write endpoint, an in-place service)
   are planned.
 
@@ -541,7 +550,7 @@ log) is deleted.
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests      # 235 tests, standard library only
+python3 -m unittest discover -s tests      # 282 tests, standard library only
 claude plugin validate .                   # manifest and structure check
 ```
 

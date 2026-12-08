@@ -45,6 +45,25 @@ class Approvals(GuardEnv):
         self.assertFalse((zmlib.approvals_dir(self.cfg) / "pending" / f"{pend['id']}.json").exists())
         self.assertEqual(self.events()[-1]["actor"], "user")
 
+    def test_multiple_explicit_commands_with_inline_code(self):
+        self.manifest()
+        db = zmlib.create_pending("db_read", env="dev", cfg=self.cfg)
+        net = zmlib.create_pending("net_read", env="dev", cfg=self.cfg)
+        out = self.prompt(f"`approve {db['id']}`\n\n`deny {net['id']}`")
+        self.assertIn(f"approval {db['id']}", out["hookSpecificOutput"]["additionalContext"])
+        self.assertIn(f"approval {net['id']}", out["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(zmlib.require_approval("db_read", env="dev", session_id="s9", cfg=self.cfg)["id"], db["id"])
+        self.assertEqual([entry["id"] for entry in zmlib.list_approvals("denied", self.cfg)], [net["id"]])
+
+    def test_mixed_prose_or_conflicting_commands_make_no_changes(self):
+        self.manifest()
+        pend = zmlib.create_pending("db_read", env="dev", cfg=self.cfg)
+        for message in (f"approve {pend['id']}\nCan you continue?", f"approve {pend['id']}\ndeny {pend['id']}",
+                        f"```\napprove {pend['id']}\n```"):
+            self.assertIsNone(self.prompt(message))
+        self.assertEqual(zmlib.list_approvals("granted", self.cfg), [])
+        self.assertEqual([entry["id"] for entry in zmlib.list_approvals("pending", self.cfg)], [pend["id"]])
+
     def test_single_use_class_and_consumption(self):
         self.manifest()
         pend = zmlib.create_pending("push", cfg=self.cfg)
