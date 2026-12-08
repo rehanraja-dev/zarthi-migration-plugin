@@ -1,0 +1,3 @@
+query SharedDoc($id: BigInt!) {
+  node(id: $id) { id }
+}

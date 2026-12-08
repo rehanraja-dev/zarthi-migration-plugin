@@ -1,0 +1,108 @@
+---
+name: migrate
+description: Entry point for migrating a Zarthi legacy database-service endpoint to PostGraphile V5. Subcommands inventory, start, status, resume, next. Drives phases, approvals and the other migration skills.
+---
+
+# migrate
+
+Read `${CLAUDE_PLUGIN_ROOT}/references/hard-rules.md` once per session before anything else.
+
+**Script form.** Run every plugin script as one plain command with the exact path, e.g.
+`python3 -I ${CLAUDE_PLUGIN_ROOT}/scripts/ledger.py status`. Shell scripts:
+`${CLAUDE_PLUGIN_ROOT}/scripts/git_safe.sh ...`, `${CLAUDE_PLUGIN_ROOT}/scripts/run_tests.sh ...`.
+Below, `ledger.py X` is short for that full form. No `;`, `&&`, `|`, redirects or `$(`.
+
+**Drafts.** Write working files (scope JSON, sheet, reports, vars, SQL, commit message) to
+`${CLAUDE_PLUGIN_DATA}/drafts/<service>/<slug>/`. Never write inside the ledger dir (hooks deny)
+or into the app repo outside the manifest. Ledger files change only through `ledger.py`.
+
+## Subcommands
+
+### inventory
+1. `git fetch` (sync the base daily).
+2. `inventory.py [--service S] [--ref R]`. Show the summary: legacy, migrated, in-progress,
+   proxied-elsewhere per service. Backlog comes from controller routing, not raw call counts.
+3. Never offer an endpoint marked `in-progress (<ref or PR#/author>)`. Exception, only when the user
+   asks for a pilot or replay of shipped work: `inventory.py --ref <pre-migration sha>
+   --allow-in-progress` lists it as `legacy` with `replay; migrated on: ...`. Never use it for real work.
+
+### start <service> "<METHOD path>"
+1. `git_safe.sh branch-check`. If it fails, stop: the user creates the personal branch
+   `<task-branch>--<name>` (you cannot checkout).
+2. `inventory.py --service <service>`: the endpoint must be `legacy`, not in progress elsewhere.
+3. Find the route in the shared `dto/api/*Api.java` (Grep the path) and the controller `@Override`
+   method that implements it.
+4. `ledger.py init <service> "<METHOD path>" --controller-file <F> --controller-method <M>`
+   (style comes from config), then `ledger.py activate <service> <slug>`.
+5. Continue with the `analyze` skill.
+
+### status
+`ledger.py status` (`--all` for every endpoint). Report phase, pending approvals, open deviations,
+ASSUMPTION count. Nothing else.
+
+### resume
+`ledger.py resume`. It prints the next step and compares HEAD with the recorded `base_sha`. If HEAD
+moved off the base without a recorded reason, or the base is behind upstream, tell the user and wait.
+Otherwise continue at the printed step.
+
+### next
+Run `resume`, perform exactly one step, and stop at the next approval moment or phase change.
+
+## Phases (strict)
+| phase | produced by | gate checked by `ledger.py set-phase` |
+|---|---|---|
+| planned | start | none |
+| traced | analyze | `behavior-sheet.md` exists, non-empty |
+| mapped | analyze | live mapping + feasibility done, scope granted and applied |
+| implemented | implement | `audit_diff.py --endpoint` exit 0 recorded in evidence |
+| validated | validate | evidence kind `replay`, level VERIFIED |
+| validated:unit-only | validate | evidence kind `unit-tests` + `--reason` (write path or no live replay approved) |
+| reviewed | review step below | evidence kind `review` |
+| pr | report-and-pr (user runs `/zarthi-migration:report-and-pr`) | phase `reviewed` |
+| done | user confirms merge | none |
+
+Side states from any phase: `hold:decision`, `blocked:db`, `rejected`, `superseded`
+(`ledger.py set-phase hold:decision --reason "<why>"`).
+
+**Scripts, not the model, record transitions.** You only call `ledger.py set-phase <phase>`; the
+script checks the gate and writes history. If it refuses, produce the missing evidence. Never edit
+`manifest.json` or work around a gate.
+
+## Review step (validated → reviewed)
+1. Write `git diff <base_sha>` output for the changed files to `drafts/.../diff.patch` (Write tool).
+   For in-place style, also save each rewritten legacy file from `git show <base_sha>:<file>` to
+   `drafts/.../legacy/`.
+2. Build the legacy file map from the behavior sheet's `file:line` citations: each legacy file with
+   the line range of every method on the path (controller, service, database-service
+   controller/service/repository/entity, `GlobalExceptionHandler`). Launch the
+   `migration-reviewer` agent with: endpoint id, manifest path, behavior sheet path, diff path,
+   legacy snapshot dir (if any), `base_sha`, changed files, and that map (keeps it near 60k tokens).
+3. Save its findings to `drafts/.../review.md`, then
+   `ledger.py add-evidence --kind review --level VERIFIED --claim "review: <n> findings, <m> open" --source "migration-reviewer" --file <review.md>`.
+4. Blocker or major findings: fix within scope, rerun `validate`, review again.
+5. `ledger.py set-phase reviewed`.
+
+## Approval moments (stop and wait each time)
+1. Plan/scope after analyze (`propose-scope` → grant → `apply-scope <id>`).
+2. `net_read` per env before `introspect.py` / `gql_replay.py`.
+3. `db_read` per env before any `sql_readonly.py`. Ask even for reads.
+4. Protected edits (`contract_edit`, `shared_client_edit`, `infra_edit`, `db_object_edit`): the guard
+   asks. A migration should almost never need them; explain why first.
+5. `net_build` when `run_tests.sh` exits 76.
+6. `write_test` before any live write; cleanup plan first.
+7. Deviation decisions (`set-deviation <id> approved|rejected` needs `scope`).
+8. `push`.
+
+The script prints the id and the exact grant text. Show it verbatim. The user types
+`approve <id>` (or `deny <id>`) in chat, or runs `python3 <plugin>/scripts/approve.py grant <id>`
+in their own terminal. Then stop. Never type the grant, never run `approve.py`, and never assume a
+grant until the hook reports `approval <id> (<class>) granted until <time>`.
+Details: `${CLAUDE_PLUGIN_ROOT}/references/approvals.md`.
+
+## Exit codes
+`0` ok · `1` findings · `2` usage · `75` env unavailable: report, `set-phase blocked:db --reason`
+if DB/VPN, no retry loops · `76` needs `net_build` · `77` approval missing or expired.
+
+## Guard denials
+A deny or ask from a hook is a rule, not an obstacle. Read the reason, follow the suggested path
+(plugin script, approval, scope proposal). Never retry the same action in another form.

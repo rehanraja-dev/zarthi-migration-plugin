@@ -1,0 +1,20 @@
+spring:
+  application:
+    name: objectives
+server:
+  port: 8080
+objectives:
+  app:
+    id: ${OBJECTIVES_APP_ID:0123456789abcdef0123456789abcdef}
+  short:
+    id: abc
+postgraphile:
+  url: ${POSTGRAPHILE_API_URL:http://localhost:5000/graphql}
+  token: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJl
+  hosts:
+    - a
+    - b
+---
+objectives:
+  app:
+    id: second-document-value

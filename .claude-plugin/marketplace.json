@@ -1,0 +1,26 @@
+{
+  "name": "zarthi-migration-marketplace",
+  "owner": {
+    "name": "Zarthi modernization"
+  },
+  "metadata": {
+    "description": "Guarded workflow for migrating Zarthi BFF endpoints from database-service (JPA) to PostGraphile V5.",
+    "version": "0.2.0"
+  },
+  "plugins": [
+    {
+      "name": "zarthi-migration",
+      "source": "./plugins/zarthi-migration",
+      "description": "Ledger-driven, approval-gated migration of legacy database-service endpoints to PostGraphile V5 documents, with parity validation.",
+      "version": "0.2.0",
+      "category": "development",
+      "keywords": [
+        "migration",
+        "postgraphile",
+        "graphql",
+        "spring-boot",
+        "guardrails"
+      ]
+    }
+  ]
+}

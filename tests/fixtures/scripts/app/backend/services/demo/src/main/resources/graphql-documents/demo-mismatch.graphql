@@ -1,0 +1,6 @@
+query DemoMismatch($requestIds: [RecordId!], $parentId: BigInt!) {
+  allRequests(condition: { parentId: $parentId }, filter: { refRequestsInRecordId: { equalTo: $parentId }, inRecordId: { in: $requestIds } }) {
+    nodes { inRecordId @include(if: $undeclared) }
+  }
+}
+scalar BigInt

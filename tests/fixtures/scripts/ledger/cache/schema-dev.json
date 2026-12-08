@@ -1,0 +1,388 @@
+{
+ "env": "dev",
+ "url": "https://example.invalid/graphql",
+ "fetched_at": "2026-12-01T00:00:00+00:00",
+ "schema": {
+  "queryType": {
+   "name": "Query"
+  },
+  "mutationType": {
+   "name": "Mutation"
+  },
+  "subscriptionType": null,
+  "types": [
+   {
+    "kind": "OBJECT",
+    "name": "Query",
+    "fields": [
+     {
+      "name": "allRequests",
+      "type": {
+       "kind": "OBJECT",
+       "name": "RequestsConnection",
+       "ofType": null
+      },
+      "args": [
+       {
+        "name": "first",
+        "type": {
+         "kind": "SCALAR",
+         "name": "Int",
+         "ofType": null
+        },
+        "defaultValue": null
+       },
+       {
+        "name": "condition",
+        "type": {
+         "kind": "INPUT_OBJECT",
+         "name": "RequestCondition",
+         "ofType": null
+        },
+        "defaultValue": null
+       },
+       {
+        "name": "filter",
+        "type": {
+         "kind": "INPUT_OBJECT",
+         "name": "RequestFilter",
+         "ofType": null
+        },
+        "defaultValue": null
+       }
+      ]
+     }
+    ],
+    "inputFields": null,
+    "enumValues": null
+   },
+   {
+    "kind": "OBJECT",
+    "name": "Mutation",
+    "fields": [
+     {
+      "name": "createRequest",
+      "type": {
+       "kind": "OBJECT",
+       "name": "CreateRequestPayload",
+       "ofType": null
+      },
+      "args": [
+       {
+        "name": "input",
+        "type": {
+         "kind": "NON_NULL",
+         "name": null,
+         "ofType": {
+          "kind": "INPUT_OBJECT",
+          "name": "CreateRequestInput",
+          "ofType": null
+         }
+        },
+        "defaultValue": null
+       }
+      ]
+     }
+    ],
+    "inputFields": null,
+    "enumValues": null
+   },
+   {
+    "kind": "OBJECT",
+    "name": "CreateRequestPayload",
+    "fields": [
+     {
+      "name": "request",
+      "type": {
+       "kind": "OBJECT",
+       "name": "Request",
+       "ofType": null
+      },
+      "args": []
+     }
+    ],
+    "inputFields": null,
+    "enumValues": null
+   },
+   {
+    "kind": "INPUT_OBJECT",
+    "name": "CreateRequestInput",
+    "fields": null,
+    "inputFields": [
+     {
+      "name": "request",
+      "type": {
+       "kind": "NON_NULL",
+       "name": null,
+       "ofType": {
+        "kind": "INPUT_OBJECT",
+        "name": "RequestInput",
+        "ofType": null
+       }
+      },
+      "defaultValue": null
+     }
+    ],
+    "enumValues": null
+   },
+   {
+    "kind": "INPUT_OBJECT",
+    "name": "RequestInput",
+    "fields": null,
+    "inputFields": [
+     {
+      "name": "subject",
+      "type": {
+       "kind": "SCALAR",
+       "name": "String",
+       "ofType": null
+      },
+      "defaultValue": null
+     }
+    ],
+    "enumValues": null
+   },
+   {
+    "kind": "OBJECT",
+    "name": "RequestsConnection",
+    "fields": [
+     {
+      "name": "nodes",
+      "type": {
+       "kind": "NON_NULL",
+       "name": null,
+       "ofType": {
+        "kind": "LIST",
+        "name": null,
+        "ofType": {
+         "kind": "OBJECT",
+         "name": "Request",
+         "ofType": null
+        }
+       }
+      },
+      "args": []
+     },
+     {
+      "name": "totalCount",
+      "type": {
+       "kind": "NON_NULL",
+       "name": null,
+       "ofType": {
+        "kind": "SCALAR",
+        "name": "Int",
+        "ofType": null
+       }
+      },
+      "args": []
+     }
+    ],
+    "inputFields": null,
+    "enumValues": null
+   },
+   {
+    "kind": "OBJECT",
+    "name": "Request",
+    "fields": [
+     {
+      "name": "inRecordId",
+      "type": {
+       "kind": "NON_NULL",
+       "name": null,
+       "ofType": {
+        "kind": "SCALAR",
+        "name": "RecordId",
+        "ofType": null
+       }
+      },
+      "args": []
+     },
+     {
+      "name": "subject",
+      "type": {
+       "kind": "SCALAR",
+       "name": "String",
+       "ofType": null
+      },
+      "args": []
+     }
+    ],
+    "inputFields": null,
+    "enumValues": null
+   },
+   {
+    "kind": "INPUT_OBJECT",
+    "name": "RequestCondition",
+    "fields": null,
+    "inputFields": [
+     {
+      "name": "owner",
+      "type": {
+       "kind": "SCALAR",
+       "name": "String",
+       "ofType": null
+      },
+      "defaultValue": null
+     },
+     {
+      "name": "parentId",
+      "type": {
+       "kind": "SCALAR",
+       "name": "BigInt",
+       "ofType": null
+      },
+      "defaultValue": null
+     },
+     {
+      "name": "refRequestsInRecordId",
+      "type": {
+       "kind": "SCALAR",
+       "name": "BigInt",
+       "ofType": null
+      },
+      "defaultValue": null
+     },
+     {
+      "name": "inRecordId",
+      "type": {
+       "kind": "SCALAR",
+       "name": "RecordId",
+       "ofType": null
+      },
+      "defaultValue": null
+     }
+    ],
+    "enumValues": null
+   },
+   {
+    "kind": "INPUT_OBJECT",
+    "name": "RequestFilter",
+    "fields": null,
+    "inputFields": [
+     {
+      "name": "inRecordId",
+      "type": {
+       "kind": "INPUT_OBJECT",
+       "name": "RecordIdFilter",
+       "ofType": null
+      },
+      "defaultValue": null
+     },
+     {
+      "name": "refRequestsInRecordId",
+      "type": {
+       "kind": "INPUT_OBJECT",
+       "name": "BigIntFilter",
+       "ofType": null
+      },
+      "defaultValue": null
+     }
+    ],
+    "enumValues": null
+   },
+   {
+    "kind": "INPUT_OBJECT",
+    "name": "RecordIdFilter",
+    "fields": null,
+    "inputFields": [
+     {
+      "name": "in",
+      "type": {
+       "kind": "LIST",
+       "name": null,
+       "ofType": {
+        "kind": "NON_NULL",
+        "name": null,
+        "ofType": {
+         "kind": "SCALAR",
+         "name": "RecordId",
+         "ofType": null
+        }
+       }
+      },
+      "defaultValue": null
+     },
+     {
+      "name": "equalTo",
+      "type": {
+       "kind": "SCALAR",
+       "name": "RecordId",
+       "ofType": null
+      },
+      "defaultValue": null
+     }
+    ],
+    "enumValues": null
+   },
+   {
+    "kind": "INPUT_OBJECT",
+    "name": "BigIntFilter",
+    "fields": null,
+    "inputFields": [
+     {
+      "name": "in",
+      "type": {
+       "kind": "LIST",
+       "name": null,
+       "ofType": {
+        "kind": "NON_NULL",
+        "name": null,
+        "ofType": {
+         "kind": "SCALAR",
+         "name": "BigInt",
+         "ofType": null
+        }
+       }
+      },
+      "defaultValue": null
+     },
+     {
+      "name": "equalTo",
+      "type": {
+       "kind": "SCALAR",
+       "name": "BigInt",
+       "ofType": null
+      },
+      "defaultValue": null
+     }
+    ],
+    "enumValues": null
+   },
+   {
+    "kind": "SCALAR",
+    "name": "Int",
+    "fields": null,
+    "inputFields": null,
+    "enumValues": null
+   },
+   {
+    "kind": "SCALAR",
+    "name": "String",
+    "fields": null,
+    "inputFields": null,
+    "enumValues": null
+   },
+   {
+    "kind": "SCALAR",
+    "name": "Boolean",
+    "fields": null,
+    "inputFields": null,
+    "enumValues": null
+   },
+   {
+    "kind": "SCALAR",
+    "name": "RecordId",
+    "fields": null,
+    "inputFields": null,
+    "enumValues": null
+   },
+   {
+    "kind": "SCALAR",
+    "name": "BigInt",
+    "fields": null,
+    "inputFields": null,
+    "enumValues": null
+   }
+  ]
+ }
+}

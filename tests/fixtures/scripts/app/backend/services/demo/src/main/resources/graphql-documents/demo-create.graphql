@@ -1,0 +1,3 @@
+mutation DemoCreate($subject: String!) {
+  createRequest(input: { request: { subject: $subject } }) { request { inRecordId } }
+}

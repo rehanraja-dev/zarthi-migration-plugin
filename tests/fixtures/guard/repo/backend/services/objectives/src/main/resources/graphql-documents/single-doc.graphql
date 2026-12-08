@@ -1,0 +1,3 @@
+query SingleDoc($id: BigInt!) {
+  node(id: $id) { id }
+}

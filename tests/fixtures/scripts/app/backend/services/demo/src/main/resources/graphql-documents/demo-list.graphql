@@ -1,0 +1,18 @@
+# list requests by ids
+query DemoList($ids: [String!], $owner: String, $first: Int = 10) {
+  allRequests(first: $first, filter: { inRecordId: { in: $ids } }, condition: { owner: $owner }) {
+    nodes {
+      inRecordId
+      ...ReqParts
+    }
+  }
+}
+
+fragment ReqParts on Request {
+  subject
+}
+
+scalar RecordId
+type Ignored {
+  query: String
+}

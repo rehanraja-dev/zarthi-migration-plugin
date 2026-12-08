@@ -1,0 +1,32 @@
+{
+  "app_repo": "/abs/path/to/zarthi-app",
+  "base_ref": "origin/production-baseline",
+  "scan_refs": ["origin/development"],
+  "task_branch_globs": ["origin/modernization/task-*"],
+  "branch_pattern": "^modernization/task-[0-9]+/.+--[a-z0-9-]+$",
+  "in_scope_services": ["objectives", "requests", "excel-service"],
+  "excluded_services": ["microsoft-teams-integration", "zoho-desk-integration", "kafka-service"],
+  "services": {
+    "objectives": {
+      "style": "parallel",
+      "legacy_beans": ["requestModuleService", "requestModuleActionableService", "requestModuleFilterService"],
+      "graphql_beans_suffix": "GraphqlService",
+      "app_id_property": "objectives.app.id",
+      "dto_graphql_dir": "dto/graphql"
+    },
+    "requests": {"style": "in-place", "app_id_property": "requests.app.id", "dto_graphql_dir": "dto/graphql"},
+    "excel-service": {"style": "in-place", "app_id_property": "excel.app.id", "dto_graphql_dir": "dto/graphql"}
+  },
+  "envs": {
+    "dev": {
+      "graphql_url": "https://api.dev.zarthi.com/graphql",
+      "db": {"host": "", "port": 5432, "dbname": "", "user": ""},
+      "app_key_source": {"service": "objectives", "property": "objectives.app.id"},
+      "user_uuid_source": "config:dev_user_uuid"
+    }
+  },
+  "dev_user_uuid": "",
+  "attribution_patterns": ["Co-Authored-By", "Generated with", "Claude", "Anthropic", "noreply@anthropic.com"],
+  "approval_ttl_minutes": 240,
+  "sample_size": 300
+}
