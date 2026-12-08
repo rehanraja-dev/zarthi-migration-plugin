@@ -22,6 +22,10 @@ Fill `${CLAUDE_PLUGIN_ROOT}/references/templates/final-report.md` into `drafts/.
   - the `validated:unit-only` reason, if that was the phase;
   - side effects without completed cleanup;
   - reviewer findings still open.
+- Mutation or mixed endpoints: fill the template's mutation section from the ledger's
+  `classification`, `mutation_fields`, `mutation_test` and evidence — database function(s), GraphQL
+  field, document and operation, input/output mappings, side effects (incl. triggers), transaction
+  assumptions, validation level reached (`ledger.py status`), deviations, outstanding approvals.
 Attach: `ledger.py add-evidence --kind check --level VERIFIED --claim "final report" --source "report-and-pr" --file <drafts>/final.md`.
 
 ## 3. PR body

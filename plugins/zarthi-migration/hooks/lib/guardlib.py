@@ -167,8 +167,11 @@ def dir_covers_secret(path):
 # ----------------------------------------------------------------------------- Bash classifier
 
 META_REASON = "one plain command per call; use the plugin scripts"
-LOCAL_SCRIPTS = {"inventory.py", "check_variables.py", "audit_diff.py", "config_get.py", "ledger.py"}
-GATED_SCRIPTS = {"introspect.py": "net_read", "gql_replay.py": "net_read", "sql_readonly.py": "db_read"}
+LOCAL_SCRIPTS = {"inventory.py", "check_variables.py", "check_mutation.py", "audit_diff.py", "config_get.py",
+                 "ledger.py", "trace_callers.py"}
+GATED_SCRIPTS = {"introspect.py": "net_read", "gql_replay.py": "net_read", "sql_readonly.py": "db_read",
+                 "db_objects.py": "db_read"}
+MUTATION_SCRIPT = "gql_mutation_test.py"
 GIT_ALLOW = {"status", "diff", "log", "show", "rev-parse", "ls-files", "grep", "fetch", "blame", "merge-base"}
 GIT_DENY = {"push", "reset", "clean", "rebase", "checkout", "switch", "restore", "stash", "commit", "add",
             "rm", "mv", "config", "apply", "am", "cherry-pick", "merge", "revert", "pull", "tag", "update-ref",
@@ -214,13 +217,35 @@ def _subst_plugin_root(raw):
 
 
 def metachar_violation(raw):
-    if any(c in raw for c in ";|<>`\n\r"):
+    """True when the command chains, redirects, backgrounds or substitutes. Quote-aware (v0.4.0):
+    `;|<>&` are literal inside single or double quotes (e.g. grep -E "a|b"); `$(` and backticks
+    still expand inside double quotes, so they stay forbidden there. Unbalanced quotes are refused."""
+    if "\n" in raw or "\r" in raw:
         return True
-    if "$(" in raw or "&&" in raw:
-        return True
-    if re.search(r"(^|\s)&(\s|$)", raw) or raw.rstrip().endswith("&"):
-        return True
-    return False
+    quote, i, n = None, 0, len(raw)
+    while i < n:
+        c = raw[i]
+        if quote == "'":
+            if c == "'":
+                quote = None
+        elif quote == '"':
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
+                quote = None
+            elif c == "`" or raw.startswith("$(", i):
+                return True
+        else:
+            if c == "\\":
+                i += 2
+                continue
+            if c in "'\"":
+                quote = c
+            elif c in ";|<>`&" or raw.startswith("$(", i):
+                return True
+        i += 1
+    return quote is not None
 
 
 def _path_candidates(args):
@@ -474,6 +499,26 @@ def classify_bash(raw, inp, cfg):
                 if not env:
                     return Verdict("deny", "missing_env", f"{name} needs --env <env>")
                 return gated(GATED_SCRIPTS[name], env, inp, cfg, name)
+            if name == MUTATION_SCRIPT:
+                env = _opt_value(sargs, "--env")
+                if not env:
+                    return Verdict("deny", "missing_env", f"{name} needs --env <env>")
+                if "--execute" not in sargs:
+                    return Verdict("allow", "plugin_script", f"{name} --plan (no network, creates an approval request)")
+                if inp.get("agent_type") or inp.get("agent_id"):
+                    return Verdict("deny", "mutation_subagent", "a live mutation runs only from the main session, "
+                                                                "never from a subagent (parity-runner stays read-only)")
+                # the script re-checks the exact action hash; the guard requires a granted write_test first
+                # and never creates a hashless request (the --plan step creates the exact one)
+                a = zmlib.find_approval("write_test", env=env, endpoint=zmlib.active_endpoint_key(cfg),
+                                        session_id=inp.get("session_id"), cfg=cfg)
+                if not a:
+                    return Verdict("deny", "needs_write_test",
+                                   f"{name} --execute needs a granted write_test for this exact plan: run it with "
+                                   "--plan, show the user the plan, and wait for `approve <id>`")
+                return Verdict("allow", "approval_write_test",
+                               f"{name} --execute: approval {a['id']} (write_test); the script verifies the exact plan",
+                               {"approval": a["id"]})
         return Verdict("deny", "interpreter",
                        "python only as `python3 -I <plugin>/scripts/<script>.py ...` for plugin scripts")
     sh_name = None

@@ -24,6 +24,11 @@ offset/limit ≤ 150 lines. Edit with exact `old_string`; never rewrite a servic
 - Id columns: `condition:` over `filter:` where the Condition type has the field.
 - Select only fields legacy uses. Types from the live introspection, not the committed schema.
 - No `mutation` in a read document. Writes: follow the write-path decisions in the feasibility report.
+- Mutation documents (only fields listed in the manifest's `mutation_fields`): one mutation
+  operation per document; V5 shape `field(input: $input) { <payload fields> }` with input and payload
+  names taken from introspection (`<Fn>Input`, `<Fn>Payload`); select every payload value legacy read
+  afterwards; one document per write step when legacy steps are separate (record atomicity in the
+  feasibility report).
 
 ## 2. DTOs
 - Hand-written Lombok classes in `<svc>/src/main/java/.../dto/graphql/<feature>/`:
@@ -65,6 +70,9 @@ Per new method or adapter, with `PostgraphileClientService` mocked:
 - `null` data; transport error propagates;
 - variant selection picks the right `DOC_` for each legacy branch;
 - controller delegates to the new bean (parallel).
+Mutation endpoints add (mandatory, no waiver): request construction (variables sent, nulls for
+nullable inputs), payload (de)serialization, GraphQL error and empty/null payload → legacy outcome,
+and in multi-step writes a failure at each step (what legacy left behind vs what the new code leaves).
 No `@Nested` classes (surefire skips them). These tests prove wiring, not parity.
 
 ## 6. Checks (mandatory before finishing)
@@ -73,6 +81,9 @@ No `@Nested` classes (surefire skips them). These tests prove wiring, not parity
    No schema cache yet → run without `--schema-env` and record "variable types unchecked" as ASSUMPTION.
    Fix every missing/extra variable and type mismatch. Fix `condition:` lint hits or justify them.
 2. `check_variables.py --service <svc>`: no document-name collision; note call-site counts.
+2b. Mutation documents (and any document with a response DTO):
+   `check_mutation.py <doc> --dto <Req.java> --response-dto <Resp.java> --schema-env dev`. Zero
+   errors, then `ledger.py add-evidence --kind static --level VERIFIED --claim "check_mutation clean: <docs>" --source check_mutation.py`.
 3. `run_tests.sh <svc> -Dtest=<NewTestClasses>`. Exit 76 → request `net_build`, rerun with `--online`.
 4. `audit_diff.py --endpoint <svc>/<slug>`. Must exit 0. Violations: revert the stray change or
    propose scope; never ask for a broader scope just to pass.

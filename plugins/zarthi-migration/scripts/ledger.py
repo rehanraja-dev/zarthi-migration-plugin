@@ -16,10 +16,20 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import zmlib  # noqa: E402
 
 PHASES = ["planned", "traced", "mapped", "implemented", "validated", "reviewed", "pr", "done"]
-VALIDATED = ("validated", "validated:unit-only")
-SIDE = ("hold:decision", "blocked:db", "rejected", "superseded")
+VALIDATED = ("validated", "validated:unit-only", "validated:dev-mutation")
+SIDE = ("hold:decision", "blocked:db", "blocked:approval-required", "blocked:cleanup-not-defined",
+        "failed", "rejected", "superseded")
 TERMINAL = ("rejected", "superseded", "done")
-SCOPE_KEYS = ("allow_paths", "allow_globs", "service_classes", "controller_switch")
+SCOPE_KEYS = ("allow_paths", "allow_globs", "service_classes", "controller_switch", "mutation_fields")
+PATH_SCOPE_KEYS = ("allow_paths", "allow_globs", "service_classes")
+EVIDENCE_KINDS = ["replay", "unit-tests", "review", "check", "trace", "static", "dev-mutation"]
+CLASSIFICATION = {
+    "operation": ("query", "mutation", "mixed"),
+    "write_kind": ("none", "single-step", "multi-step"),
+    "write_mechanism": ("none", "crud-mutation", "function-mutation", "reimplemented"),
+    "trigger_side_effects": ("yes", "no", "unknown"),
+    "schema_mapping": ("existing", "needs-investigation"),
+}
 NEXT_STEP = {
     "planned": "trace legacy behaviour (analyze skill), write behavior-sheet.md, then set-phase traced",
     "traced": "map to the live schema (introspect.py), propose scope, then set-phase mapped",
@@ -27,6 +37,10 @@ NEXT_STEP = {
     "implemented": "validate: check_variables, unit tests, replay (approval net_read), then set-phase validated",
     "validated": "run the migration-reviewer agent, add-evidence --kind review, then set-phase reviewed",
     "validated:unit-only": "run the migration-reviewer agent, add-evidence --kind review, then set-phase reviewed",
+    "validated:dev-mutation": "run the migration-reviewer agent, add-evidence --kind review, then set-phase reviewed",
+    "blocked:approval-required": "ask the user to approve the pending write_test (or keep unit-only validation)",
+    "blocked:cleanup-not-defined": "register a cleanup plan (set-cleanup) or keep unit-only validation",
+    "failed": "record the cause, fix within scope, then move back to implemented with --reason",
     "reviewed": "report-and-pr skill: final report, git_safe.sh commit, push (approval push), set-phase pr",
     "pr": "after merge: set-phase done",
 }
@@ -85,16 +99,63 @@ def approve_text(aid):
 
 # ----------------------------------------------------------------------------- commands
 
+def read_csv_row(path, row):
+    import csv
+    try:
+        with open(path, newline="", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+    except OSError as e:
+        raise Fail(f"cannot read CSV: {e}", zmlib.EXIT_USAGE)
+    if not 1 <= row <= len(rows):
+        raise Fail(f"--row must be 1..{len(rows)}", zmlib.EXIT_USAGE)
+    r = {k.strip().lower(): (v or "").strip() for k, v in rows[row - 1].items() if k}
+    if not r.get("function"):
+        raise Fail("CSV row needs a 'function' column (optional: signature, service, assignee, task)",
+                   zmlib.EXIT_USAGE)
+    return r
+
+
+def unit_from_args(a):
+    """(kind, id, slug, extra) for the start input. REST endpoints are one kind among several."""
+    starts = [x for x in ("endpoint", "function", "gql_field", "document", "method", "csv") if getattr(a, x, None)]
+    if len(starts) != 1:
+        raise Fail('give exactly one start: "<METHOD path>" | --function | --gql-field | --document | '
+                   '--method | --csv (with --row)', zmlib.EXIT_USAGE)
+    kind = starts[0]
+    extra = {}
+    if kind == "csv":
+        r = read_csv_row(a.csv, a.row or 1)
+        a.function, a.signature = r["function"], a.signature or r.get("signature") or None
+        extra["task"] = {k: r[k] for k in ("assignee", "task", "service") if r.get(k)}
+        kind = "function"
+    if kind == "endpoint":
+        return "endpoint", a.endpoint, zmlib.slugify(a.endpoint), extra
+    if kind == "function":
+        name = a.function.split("(")[0].split(".")[-1]
+        extra["function"] = {"name": name, "signature": a.signature or None}
+        return "function", f"fn:{name}" + (f"({a.signature})" if a.signature else ""), zmlib.slugify("fn " + name), extra
+    if kind == "gql_field":
+        return "gql-field", f"gql:{a.gql_field}", zmlib.slugify("gql " + a.gql_field), extra
+    if kind == "document":
+        return "document", f"doc:{a.document}", zmlib.slugify("doc " + a.document), extra
+    return "service-method", f"method:{a.method}", zmlib.slugify("method " + a.method.replace("#", " ")), extra
+
+
 def cmd_init(a, cfg):
-    slug = zmlib.slugify(a.endpoint)
+    kind, uid, slug, extra = unit_from_args(a)
     d = zmlib.endpoint_dir(a.service, slug, cfg)
     if (d / "manifest.json").exists():
         raise Fail(f"manifest already exists for {a.service}/{slug}; use activate", zmlib.EXIT_USAGE)
     style = a.style or ((cfg.get("services") or {}).get(a.service) or {}).get("style") or "in-place"
     base_sha = git(zmlib.app_repo(cfg), "rev-parse", cfg.get("base_ref") or "HEAD")
-    man = {"service": a.service, "endpoint": a.endpoint,
-           "controller": {"file": a.controller_file, "method": a.controller_method},
+    controller = ({"file": a.controller_file, "method": a.controller_method}
+                  if (a.controller_file or a.controller_method) else None)
+    man = {"service": a.service, "unit": {"kind": kind, "id": uid},
+           "endpoint": a.endpoint if kind == "endpoint" else None,
+           "controller": controller,
            "style": style, "phase": "planned", "base_sha": base_sha,
+           **extra,
+           **({"strategy": {"decision": "undecided"}} if kind == "function" else {}),
            "allow_paths": [], "allow_globs": [], "service_classes": {}, "controller_switch": False,
            "deviations": [], "evidence": [], "side_effects": [],
            "history": [{"ts": zmlib.iso(), "from": None, "to": "planned", "check": "init"}]}
@@ -102,8 +163,9 @@ def cmd_init(a, cfg):
         (d / sub).mkdir(parents=True, exist_ok=True)
     save(cfg, a.service, slug, man)
     zmlib.write_json_atomic(zmlib.ledger_root(cfg) / "active.json", {"service": a.service, "endpoint": slug})
-    event(cfg, "ledger_init", endpoint=f"{a.service}/{slug}")
-    return f"initialised and activated {a.service}/{slug} (phase planned, base {base_sha[:10] or 'unknown'})"
+    event(cfg, "ledger_init", endpoint=f"{a.service}/{slug}", detail=f"unit={kind}")
+    return (f"initialised and activated {a.service}/{slug} ({kind} {uid}; phase planned, base "
+            f"{base_sha[:10] or 'unknown'})" + ("; next: trace_callers.py, then set-invocation" if kind != "endpoint" else ""))
 
 
 def cmd_activate(a, cfg):
@@ -114,8 +176,44 @@ def cmd_activate(a, cfg):
     return f"active endpoint: {a.service}/{slug}"
 
 
+def operation(man):
+    """query | mutation | mixed; unclassified endpoints count as query (backward compatible)."""
+    return ((man.get("classification") or {}).get("operation")) or "query"
+
+
+def validation_level(man):
+    """Highest validation level reached, from evidence (query and mutation levels differ)."""
+    op = operation(man)
+    base = has_evidence(man, "static", "VERIFIED") and has_evidence(man, "unit-tests", "VERIFIED")
+    if op != "query" and base and has_evidence(man, "dev-mutation", "VERIFIED"):
+        return "dev-mutation"  # levels build on each other: live evidence alone is not a level
+    if op == "query" and has_evidence(man, "replay", "VERIFIED"):
+        return "replay"
+    if has_evidence(man, "unit-tests", "VERIFIED") and (op == "query" or has_evidence(man, "static", "VERIFIED")):
+        return "unit-only"
+    if has_evidence(man, "static", "VERIFIED"):
+        return "static"
+    return "not-validated"
+
+
+def unit_of(man):
+    """Unit kind/id; manifests from before v0.4.0 are endpoint units."""
+    return man.get("unit") or {"kind": "endpoint", "id": man.get("endpoint")}
+
+
+def uses_db_function(man):
+    return bool(man.get("function") or (man.get("classification") or {}).get("db_functions")
+                or unit_of(man)["kind"] == "function")
+
+
 def summary(man):
+    inv = man.get("invocation") or {}
     return {"service": man.get("service"), "endpoint": man.get("endpoint"), "phase": man.get("phase"),
+            "unit": unit_of(man), "strategy": (man.get("strategy") or {}).get("decision"),
+            "invocation": {"overall_entry": inv.get("overall_entry"), "status": inv.get("status"),
+                           "paths": len(inv.get("paths") or []), "in_scope": man.get("paths_in_scope") or []},
+            "operation": operation(man), "validation_level": validation_level(man),
+            "classified": bool(man.get("classification")),
             "style": man.get("style"), "allow_paths": len(man.get("allow_paths") or []),
             "allow_globs": len(man.get("allow_globs") or []),
             "service_classes": len(man.get("service_classes") or {}),
@@ -137,9 +235,18 @@ def cmd_status(a, cfg):
     granted = [x for x in zmlib.list_approvals("granted", cfg) if zmlib.approval_valid(x)]
     if a.json:
         return {"endpoints": rows, "pending": pending, "granted": granted}
-    out = [f"{r['service']}/{zmlib.slugify(r['endpoint'] or '')}: phase {r['phase']}, paths {r['allow_paths']}, "
-           f"globs {r['allow_globs']}, classes {r['service_classes']}, evidence {r['evidence']}"
-           + (f", open deviations {','.join(r['open_deviations'])}" if r["open_deviations"] else "") for r in rows]
+    out = []
+    for r in rows:
+        u, inv = r["unit"], r["invocation"]
+        out.append(f"{r['service']}/{zmlib.slugify(r['endpoint'] or '') if u['kind'] == 'endpoint' else ''}"
+                   f"{'' if u['kind'] == 'endpoint' else u['id']}: phase {r['phase']}, "
+                   f"{r['operation']}{'' if r['classified'] else ' (unclassified)'}, validation {r['validation_level']}, "
+                   f"paths {r['allow_paths']}, "
+                   f"globs {r['allow_globs']}, classes {r['service_classes']}, evidence {r['evidence']}"
+                   + (f", open deviations {','.join(r['open_deviations'])}" if r["open_deviations"] else "")
+                   + (f", strategy {r['strategy']}" if r["strategy"] else "")
+                   + (f", invocation {inv['overall_entry']}/{inv['status']} ({inv['paths']} paths, in scope "
+                      f"{','.join(inv['in_scope']) or '-'})" if inv["overall_entry"] else ""))
     out.append(f"approvals: {len(pending)} pending, {len(granted)} granted")
     for x in pending[:10]:
         out.append(f"  pending {x['id']} {x['class']} {x.get('env') or ''} - {x.get('summary', '')}")
@@ -203,7 +310,7 @@ def check_transition(cfg, svc, slug, man, target, reason):
     ti, ci = phase_index(target), phase_index(ref)
     if ti > ci + 1 or (ti == ci and target == ref and cur not in SIDE):
         raise Fail(f"strict order: {cur} -> {target} not allowed (next: "
-                   f"{'validated|validated:unit-only' if ref == 'implemented' else PHASES[min(ci + 1, len(PHASES) - 1)]})")
+                   f"{'|'.join(VALIDATED) if ref == 'implemented' else PHASES[min(ci + 1, len(PHASES) - 1)]})")
     if ti < ci and not reason:
         raise Fail("moving back a phase needs --reason", zmlib.EXIT_USAGE)
     d = zmlib.endpoint_dir(svc, slug, cfg)
@@ -213,6 +320,21 @@ def check_transition(cfg, svc, slug, man, target, reason):
         if undecided:
             raise Fail(f"{target} requires every deviation decided; still proposed: {', '.join(undecided)} "
                        "(set-deviation <id> approved|rejected needs a scope approval)")
+    op = operation(man)
+    if target == "validated" and op != "query":
+        raise Fail(f"{op} endpoints use validated:unit-only or validated:dev-mutation; a query replay alone "
+                   "proves nothing about writes")
+    if target == "validated:dev-mutation" and op == "query":
+        raise Fail("validated:dev-mutation is only for mutation or mixed endpoints (classify first)")
+    if target in ("validated:unit-only", "validated:dev-mutation") and op != "query":
+        missing = [k for k in ("static", "unit-tests") if not has_evidence(man, k, "VERIFIED")]
+        if op == "mixed" and not has_evidence(man, "replay", "VERIFIED"):
+            missing.append("replay (read part of a mixed endpoint)")
+        if target == "validated:dev-mutation" and not has_evidence(man, "dev-mutation", "VERIFIED"):
+            missing.append("dev-mutation")
+        if missing:
+            raise Fail(f"{target} for a {op} endpoint requires VERIFIED evidence: {', '.join(missing)} "
+                       "(unit tests cannot be waived for writes)")
     if target == "validated" and not has_evidence(man, "unit-tests") and not tests_waived(man):
         # Pilot 1 (reviewer F5): skipping unit tests is the user's decision, not an ASSUMPTION.
         raise Fail("validated requires evidence kind unit-tests, or an approved deviation whose summary "
@@ -221,12 +343,30 @@ def check_transition(cfg, svc, slug, man, target, reason):
         sheet = d / "behavior-sheet.md"
         if not sheet.exists() or not sheet.read_text().strip():
             raise Fail("traced requires a non-empty behavior-sheet.md")
+        if unit_of(man)["kind"] != "endpoint" and not man.get("invocation"):
+            raise Fail("traced requires an invocation map for a non-endpoint unit (trace_callers.py --json, then "
+                       "ledger.py set-invocation --file <map.json>); a missing REST endpoint never blocks")
+    elif target == "mapped":
+        if uses_db_function(man) and (man.get("strategy") or {}).get("decision") in (None, "undecided"):
+            raise Fail("mapped requires a decided strategy for a unit that uses a database function: "
+                       "ledger.py decide-strategy keep-function|reimplement-java --rationale \"...\" (user decision)")
+        inv = man.get("invocation")
+        if inv:
+            live = [p["id"] for p in inv.get("paths") or [] if not p.get("possibly_dead")]
+            if not live:
+                raise Fail("no live invocation path is established (all unknown or possibly dead): set-phase "
+                           "hold:decision --reason with the missing evidence")
+            if not man.get("paths_in_scope"):
+                raise Fail(f"mapped requires the paths this migration changes: ledger.py set-path-scope --in "
+                           f"{','.join(live)} (others are recorded as remaining legacy)")
     elif target == "implemented":
         if not recorded_audit(man):
             run_audit(cfg, svc, slug, man)
     elif target == "validated":
         if not has_evidence(man, "replay", "VERIFIED"):
             raise Fail("validated requires evidence kind replay with level VERIFIED")
+    elif target == "validated:dev-mutation":
+        pass  # evidence checked above
     elif target == "validated:unit-only":
         if not reason:
             raise Fail("validated:unit-only needs --reason", zmlib.EXIT_USAGE)
@@ -235,7 +375,8 @@ def check_transition(cfg, svc, slug, man, target, reason):
         key = f"{svc}/{slug}"
         replay_ok = [x for st in ("granted", "used") for x in zmlib.list_approvals(st, cfg)
                      if x.get("class") == "net_read" and x.get("endpoint") == key]
-        if replay_ok and not man.get("has_write_paths"):
+        # v0.3.0: the classification replaces the never-set has_write_paths flag.
+        if replay_ok and op == "query":
             raise Fail("validated:unit-only only when the endpoint has write paths or no live replay was "
                        "approved; a net_read approval exists, so record a replay")
     elif target == "reviewed":
@@ -358,6 +499,9 @@ def cmd_propose_scope(a, cfg):
     if not isinstance(prop.get("allow_paths", []), list) or not isinstance(prop.get("allow_globs", []), list) \
             or not isinstance(prop.get("service_classes", {}), dict):
         raise Fail("allow_paths/allow_globs must be lists, service_classes an object", zmlib.EXIT_USAGE)
+    mf = prop.get("mutation_fields", [])
+    if not isinstance(mf, list) or not all(isinstance(x, str) and x.isidentifier() for x in mf):
+        raise Fail("mutation_fields must be a list of GraphQL root mutation field names", zmlib.EXIT_USAGE)
     for g in list(prop.get("allow_paths", [])) + list(prop.get("allow_globs", [])) + list(prop.get("service_classes", {})):
         tier, rule = zmlib.classify_path(g.replace("**", "x").replace("*", "x"), None, cfg)
         if tier == "deny" or g.startswith("/") or ".." in g.split("/"):
@@ -372,6 +516,7 @@ def cmd_propose_scope(a, cfg):
     lines += [f"  glob  {x}" for x in prop.get("allow_globs", [])]
     for f, v in prop.get("service_classes", {}).items():
         lines.append(f"  class {f} methods={v.get('allowed_methods')} new={v.get('allow_new_methods')}")
+    lines += [f"  mutation field {x}" for x in prop.get("mutation_fields", [])]
     lines.append(f"then: ledger.py apply-scope {p['id']}.  {approve_text(p['id'])}")
     return "\n".join(lines)
 
@@ -419,6 +564,175 @@ def cmd_record_side_effect(a, cfg):
     return f"side effect recorded ({len(man['side_effects'])} total)"
 
 
+def cmd_classify(a, cfg):
+    """Record the read/write classification. After `mapped` a change needs a scope approval, so an
+    endpoint cannot be re-labelled as a query to reach the query gates."""
+    svc, slug, man = require_active(cfg)
+    new = {"operation": a.operation, "write_kind": a.write_kind, "write_mechanism": a.mechanism,
+           "trigger_side_effects": a.triggers, "schema_mapping": a.schema_mapping,
+           "db_functions": [x for x in (a.db_functions or "").split(",") if x]}
+    if a.operation == "query" and (a.write_kind != "none" or a.mechanism != "none"):
+        raise Fail("a query has write_kind none and mechanism none", zmlib.EXIT_USAGE)
+    if a.operation != "query" and a.write_kind == "none":
+        raise Fail(f"a {a.operation} endpoint needs --write-kind single-step|multi-step", zmlib.EXIT_USAGE)
+    old = man.get("classification")
+    if old and old != {**new, "source": old.get("source")} and phase_index(man.get("phase")) >= PHASES.index("mapped"):
+        h = hashlib.sha256(("classify\0%s/%s\0%s" % (svc, slug, json.dumps(new, sort_keys=True))).encode()).hexdigest()
+        try:
+            zmlib.require_approval("scope", action_hash=h, consume=True, cfg=cfg)
+        except zmlib.ApprovalMissing:
+            p = zmlib.create_pending("scope", action_hash=h, cfg=cfg, dedupe=True,
+                                     summary=f"reclassify {svc}/{slug}: {old.get('operation')} -> {a.operation}")
+            raise Fail(f"changing the classification after mapped needs approval scope {p['id']}; "
+                       f"{approve_text(p['id'])}; then rerun", zmlib.EXIT_APPROVAL)
+    man["classification"] = {**new, "source": a.source}
+    save(cfg, svc, slug, man)
+    event(cfg, "classify", detail=f"op={a.operation} kind={a.write_kind} mech={a.mechanism}")
+    return f"{svc}/{slug}: classified {a.operation} ({a.write_kind}, {a.mechanism}, triggers {a.triggers})"
+
+
+STRATEGIES = ("keep-function", "reimplement-java")
+
+
+def cmd_decide_strategy(a, cfg):
+    """Keep calling the PostgreSQL function through its GraphQL field, or move its orchestration into
+    Java with standard PostGraphile CRUD. A design decision: only applied with the user's scope grant."""
+    svc, slug, man = require_active(cfg)
+    if not a.rationale or len(a.rationale.strip()) < 10:
+        raise Fail("--rationale must explain the decision (anatomy, atomicity, RLS/security definer, callers)",
+                   zmlib.EXIT_USAGE)
+    h = hashlib.sha256(f"strategy\0{svc}/{slug}\0{a.decision}\0{a.rationale.strip()}".encode()).hexdigest()
+    try:
+        appr = zmlib.require_approval("scope", action_hash=h, consume=True, cfg=cfg)
+    except zmlib.ApprovalMissing:
+        p = zmlib.create_pending("scope", action_hash=h, cfg=cfg, dedupe=True,
+                                 summary=f"strategy {a.decision} for {unit_of(man)['id']}: {a.rationale.strip()[:80]}")
+        raise Fail(f"strategy is the user's decision: needs approval scope {p['id']}; {approve_text(p['id'])}; then rerun",
+                   zmlib.EXIT_APPROVAL)
+    man["strategy"] = {"decision": a.decision, "rationale": a.rationale.strip(), "decided": zmlib.iso(),
+                       "approval": appr.get("id")}
+    save(cfg, svc, slug, man)
+    event(cfg, "decide_strategy", decision="allow", detail=a.decision)
+    return f"strategy for {unit_of(man)['id']}: {a.decision}"
+
+
+def cmd_set_invocation(a, cfg):
+    """Store the invocation map produced by trace_callers.py --json (summary in the manifest, full map as evidence)."""
+    svc, slug, man = require_active(cfg)
+    try:
+        data = json.load(open(a.file))
+    except (OSError, ValueError) as e:
+        raise Fail(f"cannot read invocation map: {e}", zmlib.EXIT_USAGE)
+    if "paths" not in data or "overall_entry" not in data:
+        raise Fail("not a trace_callers.py --json output", zmlib.EXIT_USAGE)
+    raw = open(a.file, "rb").read()
+    sha = hashlib.sha256(raw).hexdigest()
+    dest = zmlib.endpoint_dir(svc, slug, cfg) / "evidence"
+    dest.mkdir(parents=True, exist_ok=True)
+    name = f"{sha[:8]}-invocation-map.json"
+    shutil.copyfile(a.file, dest / name)
+    paths = [{"id": p.get("id"), "entry": p.get("entry", {}).get("kind"), "detail": p.get("entry", {}).get("detail"),
+              "mechanism": p.get("mechanism"), "confidence": p.get("confidence"),
+              "possibly_dead": bool(p.get("possibly_dead")), "services": p.get("services"),
+              "from": "%s#%s" % (p["hops"][0].get("class"), p["hops"][0].get("method")) if p.get("hops") else None,
+              "to": "%s#%s" % (p["hops"][-1].get("class"), p["hops"][-1].get("method")) if p.get("hops") else None,
+              "route": next((h.get("route") for h in reversed(p.get("hops") or []) if h.get("route")), None)}
+             for p in data["paths"]]
+    man["invocation"] = {k: data.get(k) for k in ("overall_entry", "entry_kinds", "status", "mechanisms",
+                                                     "partially_migrated", "services", "multi_service",
+                                                     "shared_documents", "possibly_dead_paths", "missing_evidence")}
+    man["invocation"].update(paths=paths, start=data.get("start"), evidence=f"evidence/{name}#{sha}")
+    routes = sorted({p["route"] for p in paths if p["entry"] == "rest-endpoint" and p["route"]})
+    man["rest_endpoints"] = routes  # optional metadata: may be empty
+    man.setdefault("evidence", []).append({"ts": zmlib.iso(), "claim": f"invocation map: {data['overall_entry']}, "
+                                           f"{len(paths)} paths, status {data.get('status')}", "level": "VERIFIED",
+                                           "kind": "trace", "source": f"trace_callers.py | evidence/{name}#{sha}"})
+    if data.get("missing_evidence"):
+        man["evidence"].append({"ts": zmlib.iso(), "claim": "invocation unknown: " + "; ".join(data["missing_evidence"]),
+                                "level": "ASSUMPTION", "kind": "trace", "source": "trace_callers.py"})
+    save(cfg, svc, slug, man)
+    event(cfg, "set_invocation", detail=f"paths={len(paths)} overall={data['overall_entry']}")
+    return f"invocation map stored: {data['overall_entry']}, {len(paths)} paths, status {data.get('status')}"
+
+
+def cmd_set_path_scope(a, cfg):
+    svc, slug, man = require_active(cfg)
+    inv = man.get("invocation") or {}
+    ids = {p["id"] for p in inv.get("paths") or []}
+    if not ids:
+        raise Fail("no invocation map: run set-invocation first", zmlib.EXIT_USAGE)
+    ins = [x for x in (a.in_ or "").split(",") if x]
+    rem = [x for x in (a.remaining or "").split(",") if x] or sorted(ids - set(ins))
+    bad = sorted((set(ins) | set(rem)) - ids)
+    if bad or not ins or set(ins) & set(rem):
+        raise Fail(f"--in must be a non-empty subset of {sorted(ids)}, disjoint from --remaining (bad: {bad})",
+                   zmlib.EXIT_USAGE)
+    if man.get("paths_in_scope") and man["paths_in_scope"] != ins and \
+            phase_index(man.get("phase")) >= PHASES.index("mapped"):
+        h = hashlib.sha256(f"path-scope\0{svc}/{slug}\0{','.join(ins)}".encode()).hexdigest()
+        try:
+            zmlib.require_approval("scope", action_hash=h, consume=True, cfg=cfg)
+        except zmlib.ApprovalMissing:
+            p = zmlib.create_pending("scope", action_hash=h, cfg=cfg, dedupe=True,
+                                     summary=f"change paths in scope for {unit_of(man)['id']} to {','.join(ins)}")
+            raise Fail(f"changing path scope after mapped needs approval scope {p['id']}; {approve_text(p['id'])}",
+                       zmlib.EXIT_APPROVAL)
+    man["paths_in_scope"], man["paths_remaining_legacy"] = ins, rem
+    save(cfg, svc, slug, man)
+    event(cfg, "set_path_scope", detail=f"in={','.join(ins)} remaining={','.join(rem)}")
+    return f"paths in scope: {', '.join(ins)}; remaining legacy: {', '.join(rem) or '-'}"
+
+
+def _mutation_test(man):
+    return man.setdefault("mutation_test", {"fixtures": [], "cleanup": None, "expected_effects": []})
+
+
+def cmd_register_fixture(a, cfg):
+    svc, slug, man = require_active(cfg)
+    mt = _mutation_test(man)
+    if any(f["table"] == a.table and str(f["id"]) == str(a.id) for f in mt["fixtures"]):
+        raise Fail(f"fixture {a.table}#{a.id} already registered", zmlib.EXIT_USAGE)
+    mt["fixtures"].append({"table": a.table, "id": str(a.id), "marker": a.marker, "note": a.note or ""})
+    save(cfg, svc, slug, man)
+    event(cfg, "register_fixture", detail=f"{a.table}#{a.id}")
+    return f"fixture {a.table}#{a.id} registered (marker {a.marker}); existing write_test approvals no longer match"
+
+
+def cmd_set_cleanup(a, cfg):
+    svc, slug, man = require_active(cfg)
+    try:
+        data = open(a.file, "rb").read()
+    except OSError as e:
+        raise Fail(f"cannot read cleanup plan: {e}", zmlib.EXIT_USAGE)
+    if not data.strip():
+        raise Fail("cleanup plan is empty", zmlib.EXIT_USAGE)
+    sha = hashlib.sha256(data).hexdigest()
+    dest = zmlib.endpoint_dir(svc, slug, cfg) / "evidence"
+    dest.mkdir(parents=True, exist_ok=True)
+    name = f"{sha[:8]}-cleanup-{os.path.basename(a.file)}"
+    shutil.copyfile(a.file, dest / name)
+    _mutation_test(man)["cleanup"] = {"file": f"evidence/{name}", "sha256": sha, "reversible": a.reversible == "yes"}
+    save(cfg, svc, slug, man)
+    event(cfg, "set_cleanup", detail=f"sha={sha[:12]} reversible={a.reversible}")
+    note = "" if a.reversible == "yes" else " - not reversible: live mutation tests will refuse"
+    return f"cleanup plan registered ({sha[:12]}){note}"
+
+
+def cmd_add_expected_effect(a, cfg):
+    svc, slug, man = require_active(cfg)
+    if a.change == "update" and not a.column:
+        raise Fail("an update effect needs --column (and --to)", zmlib.EXIT_USAGE)
+    eff = {"table": a.table, "id": str(a.id), "change": a.change}
+    if a.column:
+        eff.update(column=a.column, to=a.to)
+        if a.frm is not None:
+            eff["from"] = a.frm
+    _mutation_test(man)["expected_effects"].append(eff)
+    save(cfg, svc, slug, man)
+    event(cfg, "add_expected_effect", detail=f"{a.change} {a.table}#{a.id}")
+    return f"expected effect recorded: {a.change} {a.table}#{a.id}" + (f".{a.column}" if a.column else "")
+
+
 def cmd_resume(a, cfg):
     svc, slug, man = require_active(cfg)
     repo = zmlib.app_repo(cfg)
@@ -446,11 +760,18 @@ def build_parser():
     ap = argparse.ArgumentParser(prog="ledger.py", description=__doc__.split("\n")[0])
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     sp = ap.add_subparsers(dest="cmd", required=True)
-    p = sp.add_parser("init")
-    p.add_argument("service")
-    p.add_argument("endpoint", help='"METHOD /path"')
-    p.add_argument("--controller-file", required=True)
-    p.add_argument("--controller-method", required=True)
+    p = sp.add_parser("init", help="start a migration unit from any input (REST endpoint is optional)")
+    p.add_argument("service", help="home/assigned service (the invocation map records every service involved)")
+    p.add_argument("endpoint", nargs="?", help='"METHOD /path" (endpoint unit)')
+    p.add_argument("--function", help="PostgreSQL function name (function unit)")
+    p.add_argument("--signature", help="function argument types, e.g. 'bigint, text'")
+    p.add_argument("--gql-field", help="GraphQL query/mutation field")
+    p.add_argument("--document", help="existing GraphQL document name")
+    p.add_argument("--method", help="[service:]Class#method")
+    p.add_argument("--csv", help="task CSV (column 'function'; optional signature, service, assignee, task)")
+    p.add_argument("--row", type=int, help="1-based data row of --csv")
+    p.add_argument("--controller-file")
+    p.add_argument("--controller-method")
     p.add_argument("--style", choices=["parallel", "in-place"])
     p = sp.add_parser("activate")
     p.add_argument("service")
@@ -465,7 +786,7 @@ def build_parser():
     p.add_argument("--claim", required=True)
     p.add_argument("--level", required=True, choices=["VERIFIED", "ASSUMPTION"])
     p.add_argument("--source", default="")
-    p.add_argument("--kind", default="check", choices=["replay", "unit-tests", "review", "check", "trace"])
+    p.add_argument("--kind", default="check", choices=EVIDENCE_KINDS)
     p.add_argument("--file")
     p = sp.add_parser("add-deviation")
     p.add_argument("--summary", required=True)
@@ -491,6 +812,37 @@ def build_parser():
     p = sp.add_parser("attach")
     p.add_argument("--kind", required=True, choices=sorted(ATTACH_TARGETS))
     p.add_argument("--file", required=True)
+    p = sp.add_parser("classify", help="record query/mutation classification (after mapped: needs scope)")
+    p.add_argument("--operation", required=True, choices=CLASSIFICATION["operation"])
+    p.add_argument("--write-kind", default="none", choices=CLASSIFICATION["write_kind"])
+    p.add_argument("--mechanism", default="none", choices=CLASSIFICATION["write_mechanism"])
+    p.add_argument("--triggers", default="unknown", choices=CLASSIFICATION["trigger_side_effects"])
+    p.add_argument("--schema-mapping", default="needs-investigation", choices=CLASSIFICATION["schema_mapping"])
+    p.add_argument("--db-functions", help="comma-separated PostgreSQL function names")
+    p.add_argument("--source", default="", help="file:line / evidence backing the classification")
+    p = sp.add_parser("decide-strategy", help="keep the DB function or reimplement in Java (user decision)")
+    p.add_argument("decision", choices=STRATEGIES)
+    p.add_argument("--rationale", required=True)
+    p = sp.add_parser("set-invocation", help="store a trace_callers.py --json invocation map")
+    p.add_argument("--file", required=True)
+    p = sp.add_parser("set-path-scope", help="invocation paths this migration changes")
+    p.add_argument("--in", dest="in_", required=True, help="comma-separated path ids, e.g. P1,P3")
+    p.add_argument("--remaining", help="paths left on legacy (default: all others)")
+    p = sp.add_parser("register-fixture", help="test record a live mutation test may touch")
+    p.add_argument("--table", required=True)
+    p.add_argument("--id", required=True)
+    p.add_argument("--marker", required=True, help="unique test-data marker, e.g. ZMIG-TEST-<date>")
+    p.add_argument("--note")
+    p = sp.add_parser("set-cleanup", help="register the cleanup/rollback plan for live mutation tests")
+    p.add_argument("--file", required=True)
+    p.add_argument("--reversible", required=True, choices=["yes", "no"])
+    p = sp.add_parser("add-expected-effect", help="declare an expected database side effect")
+    p.add_argument("--table", required=True)
+    p.add_argument("--id", required=True)
+    p.add_argument("--change", required=True, choices=["insert", "update", "delete"])
+    p.add_argument("--column")
+    p.add_argument("--to")
+    p.add_argument("--from", dest="frm")
     return ap
 
 
@@ -498,7 +850,10 @@ COMMANDS = {"init": cmd_init, "activate": cmd_activate, "status": cmd_status, "s
             "add-evidence": cmd_add_evidence, "add-deviation": cmd_add_deviation,
             "set-deviation": cmd_set_deviation, "propose-scope": cmd_propose_scope,
             "apply-scope": cmd_apply_scope, "request-approval": cmd_request_approval,
-            "record-side-effect": cmd_record_side_effect, "resume": cmd_resume, "attach": cmd_attach}
+            "record-side-effect": cmd_record_side_effect, "resume": cmd_resume, "attach": cmd_attach,
+            "classify": cmd_classify, "register-fixture": cmd_register_fixture, "set-cleanup": cmd_set_cleanup,
+            "add-expected-effect": cmd_add_expected_effect, "decide-strategy": cmd_decide_strategy,
+            "set-invocation": cmd_set_invocation, "set-path-scope": cmd_set_path_scope}
 
 
 def main(argv=None):

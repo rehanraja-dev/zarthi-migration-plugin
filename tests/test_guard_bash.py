@@ -65,6 +65,17 @@ class BashClassifier(GuardEnv):
             v = self.assertDecision(cmd, "deny")
         self.assertIn("one plain command", self.bash("a;b").reason)
 
+    def test_metachar_inside_quotes_is_literal(self):
+        # v0.4.0: regex alternation and comparisons inside quotes are not shell operators
+        for cmd in ['grep -n -E "foo|bar" backend/services/objectives/src/main/java/A.java',
+                    "grep -n 'a|b;c' backend/services/objectives/src/main/java/A.java",
+                    'git grep -n -E "List<String>|Map<K,V>" -- \'*.java\'']:
+            self.assertDecision(cmd, "allow")
+        # still dangerous inside double quotes, or unbalanced
+        for cmd in ['grep "$(cat ~/.pgpass)" x.java', 'grep "`id`" x.java', "grep 'unclosed x.java",
+                    "grep 'a' x.java | head"]:
+            self.assertDecision(cmd, "deny")
+
     def test_write_and_bypass_attempts_denied(self):
         for cmd in ["sed -i s/a/b/ x.java", "cp a b", "mv a b", "rm -f x", "git apply p.diff", "git am x",
                     "git push origin HEAD", "git checkout main", "git reset --hard", "git commit -m x", "git add .",

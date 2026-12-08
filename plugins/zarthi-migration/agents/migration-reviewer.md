@@ -49,8 +49,16 @@ Check:
 - Files: every changed file inside manifest `allow_paths`/`allow_globs`/`service_classes`; only
   allowed methods changed.
 - Tests: cover success, `BusinessException`, null data, transport error, variant choice; no `@Nested`.
-- Write paths: validation before first write; atomicity matches legacy or is an approved deviation;
-  nested-write limits; `UPDATE OF` triggers considered.
+- Function units / several paths: the implementation follows the **decided** strategy
+  (`keep-function`: only the function field is called; `reimplement-java`: every anatomy step is in
+  Java/CRUD with atomicity, RLS and error parity handled); every path in `paths_in_scope` is changed
+  and evidenced, paths outside it are untouched; shared documents/fields unchanged.
+- Write paths (mutation/mixed): input mapping (every legacy parameter → input field, types,
+  nullability, defaults); output mapping (every payload value legacy used → DTO field); side
+  effects incl. triggers and `UPDATE OF` columns; transaction boundaries vs legacy (one request vs
+  several; multi-root-field ASSUMPTION); error handling and partial-failure outcome; validation
+  before first write; nested-write limits; validation evidence matches the level claimed
+  (`static`, `unit-tests`, `dev-mutation`) per `mutation-validation.md`; deviations recorded.
 - Evidence: claims without a source are labelled ASSUMPTION.
 
 ## Output

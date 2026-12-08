@@ -37,6 +37,7 @@ EXIT_USAGE = 2
 EXIT_ENV = 75
 EXIT_NET_BUILD = 76
 EXIT_APPROVAL = 77
+EXIT_BLOCKED = 78   # a safety precondition is not met (live mutation tests)
 
 APPROVAL_CLASSES = ("scope", "db_read", "net_read", "net_build", "contract_edit", "infra_edit",
                     "shared_client_edit", "db_object_edit", "push", "write_test")

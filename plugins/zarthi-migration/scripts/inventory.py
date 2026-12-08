@@ -529,6 +529,53 @@ def build_inventory(cfg, ref=None, only_service=None, include_prs=True):
             "counts": counts, "rows": rows, "warnings": warnings}
 
 
+def function_backlog(args):
+    """v0.4.0: backlog per database function (status from its invocation map), endpoint-independent."""
+    import csv
+    import trace_callers as tc
+    names = list(args.function or [])
+    if args.functions_csv:
+        try:
+            with open(args.functions_csv, newline="", encoding="utf-8") as fh:
+                for r in csv.DictReader(fh):
+                    r = {k.strip().lower(): (v or "").strip() for k, v in r.items() if k}
+                    if r.get("function"):
+                        names.append(r["function"])
+        except OSError as exc:
+            print("usage error: %s" % exc, file=sys.stderr)
+            return zmlib.EXIT_USAGE
+    try:
+        cfg = zmlib.load_config()
+    except (Exception, SystemExit) as exc:
+        print("config error: %s" % exc, file=sys.stderr)
+        return zmlib.EXIT_USAGE
+    rows = []
+    for name in names:
+        tracer = tc.Tracer(tc.Repo(zmlib.app_repo(cfg), args.ref))
+        ns = argparse.Namespace(function=name, gql_field=None, document=None, method=None, endpoint=None)
+        try:
+            seeds, meta = tc.resolve(tracer, ns)
+            paths = [p for s in seeds for p in tracer.walk(s)]
+        except tc.GitError as exc:
+            print("environment unavailable: %s" % exc, file=sys.stderr)
+            return zmlib.EXIT_ENV
+        res = tc.summarize(paths, meta, tracer.notes)
+        rows.append({"function": name, "status": res["status"], "overall_entry": res["overall_entry"],
+                     "paths": len(paths), "possibly_dead": len(res["possibly_dead_paths"]),
+                     "services": res["services"], "rest_endpoints": sorted({p["entry"]["detail"] for p in paths
+                                                                          if p["entry"]["kind"] == "rest-endpoint"})})
+    _event(event="inventory_functions", detail="functions=%d" % len(rows))
+    if args.json:
+        print(json.dumps({"functions": rows}, indent=1))
+    else:
+        print("function | status | entry | paths (dead) | services | rest endpoints (optional)")
+        for r in rows:
+            print("%s | %s | %s | %d (%d) | %s | %s" % (r["function"], r["status"], r["overall_entry"], r["paths"],
+                                                       r["possibly_dead"], ",".join(r["services"]) or "-",
+                                                       "; ".join(r["rest_endpoints"]) or "-"))
+    return zmlib.EXIT_OK
+
+
 def allow_replays(inv):
     """Pilot/replay mode: endpoints already migrated on another ref become pickable `legacy` rows
     marked `replay`, so a pilot can rerun a shipped migration. Never use for real work."""
@@ -582,7 +629,12 @@ def main(argv=None):
     ap.add_argument("--allow-in-progress", action="store_true",
                     help="pilot/replay: list endpoints migrated on other refs as legacy (replay) instead of "
                          "in-progress, keeping where they were migrated")
+    ap.add_argument("--function", action="append", help="function-centric backlog: trace this DB function "
+                                                         "(repeatable)")
+    ap.add_argument("--functions-csv", help="function-centric backlog from a task CSV (column 'function')")
     args = ap.parse_args(argv)
+    if args.function or args.functions_csv:
+        return function_backlog(args)
     try:
         cfg = zmlib.load_config()
     except (Exception, SystemExit) as exc:  # zmlib.ConfigMissing is a SystemExit

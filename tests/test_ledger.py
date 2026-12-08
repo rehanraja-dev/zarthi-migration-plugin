@@ -146,8 +146,11 @@ class Ledger(GuardEnv):
         self.grant("net_read", env="dev", endpoint=f"objectives/{self.slug}")
         self.assertEqual(self.run_l("set-phase", "validated:unit-only", "--reason", "x")[0], 1)
         m = self.man()
-        m["has_write_paths"] = True
+        # v0.3.0: the classification replaces the never-set has_write_paths flag
+        m["classification"] = {"operation": "mutation", "write_kind": "single-step"}
         zmlib.write_manifest("objectives", self.slug, m, self.cfg)
+        self.assertEqual(self.run_l("set-phase", "validated:unit-only", "--reason", "write endpoint")[0], 1)  # no static
+        self.run_l("add-evidence", "--claim", "check_mutation clean", "--level", "VERIFIED", "--kind", "static")
         self.assertEqual(self.run_l("set-phase", "validated:unit-only", "--reason", "write endpoint")[0], 0)
         self.assertEqual(self.run_l("set-phase", "blocked:db")[0], 2)
         self.assertEqual(self.run_l("set-phase", "blocked:db", "--reason", "vpn")[0], 0)

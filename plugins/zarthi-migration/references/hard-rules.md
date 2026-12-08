@@ -23,3 +23,5 @@
 16. No AI attribution in commits or PRs. Commit only files the user chose. Push needs approval.
 17. Sync the base daily (`git fetch`); stop if HEAD moved off the recorded base without a reason.
 18. Test all endpoints in scope on dev and record every cause before fixing anything.
+19. Never execute a mutation except via `gql_mutation_test.py --execute` with a granted `write_test`
+    for that exact plan (dev, fixtures, reversible cleanup). Schema reads never authorise writes.

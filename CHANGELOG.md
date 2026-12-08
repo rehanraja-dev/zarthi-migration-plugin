@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.4.0 — 2026-12-08 (function-centric discovery, strategy decision)
+
+- `trace_callers.py`: function-centric, invocation-path-aware discovery from any start (function,
+  signature, GraphQL field, document, service method, REST endpoint). Walks up across services via
+  `PATH_` constants; entry kinds (rest-endpoint, service-to-service, event-consumer, scheduled-job,
+  background-worker, unknown …); mechanism per path; partial-migration status; possibly-dead legacy
+  paths; qualifier-type check so same-named methods on other beans are not callers. Verified on real
+  code (`app_roles_request_work`, `app_requests_update_status_to_active`).
+- `ledger.py`: units of kind endpoint | function | gql-field | document | service-method (REST endpoint
+  optional; pre-0.4.0 manifests read as endpoint units); `init` from any start incl. task CSV rows;
+  `set-invocation`, `set-path-scope`, `decide-strategy keep-function|reimplement-java` (user decision,
+  scope grant); gates: `traced` needs an invocation map for non-endpoint units, `mapped` needs a decided
+  strategy for function units, live paths and a path scope; unknown paths hold instead of inventing.
+- `inventory.py --function / --functions-csv`: function backlog (legacy | partial | migrated | unknown).
+- Guard: shell metacharacters are checked outside quotes only (`grep -E "a|b"` allowed; `$(`/backticks
+  still refused inside double quotes); `trace_callers.py` is a local script.
+- New `references/function-centric.md`; analyze/migrate skills, tracer, reviewer, feasibility and final
+  report templates updated (invocation map, strategy comparison, optional REST endpoint).
+
+## 0.3.0 — 2026-12-08 (mutation support)
+
+- Design: `docs/MUTATION-SUPPORT.md` (assessment of 10 query-only assumptions, design, safety model).
+- `check_mutation.py` (Level 1, static): mutation root fields, V5 `input:` argument, required input
+  fields, input-object vs DTO fields, payload selection, response DTO mapping, multi-root-field
+  transaction ASSUMPTION, maintenance-function denylist, nullability.
+- `gql_mutation_test.py` (Level 3, live dev mutation): **disabled by default**; dev-only allowlisted
+  host; scope-approved `mutation_fields`; registered fixtures; reversible cleanup plan; declared
+  effects; single-use `write_test` bound to the exact plan; snapshot diff; cleanup printed, never run.
+- `db_objects.py`: read-only catalog inspection (functions, definitions with secrets redacted,
+  triggers incl. `UPDATE OF`, RLS policies); catalog functions added to the `sql_readonly` allowlist.
+- `ledger.py`: `classify`, `register-fixture`, `set-cleanup`, `add-expected-effect`; phase
+  `validated:dev-mutation`; side states `blocked:approval-required`, `blocked:cleanup-not-defined`,
+  `failed`; validation level in `status`; mutation gates (no waiver of unit tests for writes);
+  `mutation_fields` scope key; fixes the never-set `has_write_paths` flag.
+- Guard: `check_mutation.py` local; `db_objects.py` needs `db_read`; `gql_mutation_test.py --execute`
+  needs a granted `write_test` and is denied to every subagent.
+- Skills, agents, references and report template updated; new `references/mutation-validation.md`.
+- `gql_replay.py` still refuses mutations (unchanged).
+
 ## 0.2.0 — 2026-12-08 (pilot 1 fixes)
 
 - `ledger.py`: `validated`, `reviewed` and `pr` refuse while any deviation is `proposed`;

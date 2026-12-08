@@ -69,15 +69,25 @@ neither replayed nor unit-tested is listed as open in the report (pilot 1, revie
 - Full service suite passed in layer 1.
 - Shared helpers or DTOs touched: list their other users; replay one if read-only.
 
-## Write paths
-`gql_replay.py` refuses mutations. Validate the reads the write depends on by replay, the write
-mapping and order by unit tests. A live write test needs a `write_test` approval, a written cleanup
-plan, and `ledger.py record-side-effect` afterwards.
+## Write paths (mutation or mixed endpoints)
+Read `${CLAUDE_PLUGIN_ROOT}/references/mutation-validation.md`; it defines the three levels, their
+tools, approvals and refusals. In short:
+1. **Static** — `check_mutation.py` clean, evidence kind `static`.
+2. **Unit/contract** — mandatory, never waived, evidence kind `unit-tests`. Reads the write
+   depends on (and the read part of a mixed endpoint) are replayed read-only as above.
+3. **Live dev mutation** — optional and disabled by default. Only when the user wants it and
+   config allows it: register fixtures, a reversible cleanup plan and expected effects (including
+   trigger effects), run `gql_mutation_test.py --plan`, show the plan, wait for `approve <id>`, then
+   `--execute` from the main session (never a subagent). Refusal → set the suggested side state
+   (`blocked:cleanup-not-defined`, `blocked:approval-required`) or stay at unit-only.
 
 ## Advance
-- Read path with a VERIFIED `replay` entry and all layers green: `ledger.py set-phase validated`.
-- Write path, or no live replay approved:
-  `ledger.py set-phase validated:unit-only --reason "<write path; no live write approved | replay not approved>"`.
+- Query endpoint with a VERIFIED `replay` entry and all layers green: `ledger.py set-phase validated`.
+- Query endpoint, no live replay approved: `set-phase validated:unit-only --reason "replay not approved"`.
+- Mutation/mixed: `set-phase validated:unit-only --reason "<why no live mutation>"` (static +
+  unit-tests, + replay for mixed) or `set-phase validated:dev-mutation` (also dev-mutation evidence).
+  `validated` is refused for them.
+- Live mutation failed: `set-phase failed --reason "<cause>"`, fix, then back to implemented.
 - Env down (exit 75): `ledger.py set-phase blocked:db --reason "<what>"`; do not loop.
 
 Next: review step in the `migrate` skill.

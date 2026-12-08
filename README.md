@@ -1,6 +1,6 @@
 # Zarthi Migration Plugin for Claude Code
 
-**Version 0.2.0** · Claude Code plugin · Python standard library only · 155 tests
+**Version 0.4.0** · Claude Code plugin · Python standard library only · 217 tests
 
 A guarded, step-by-step workflow for moving Zarthi backend endpoints off `database-service`
 (JPA, called over HTTP through `GenericWebClientService`) and onto **PostGraphile V5** `.graphql`
@@ -20,20 +20,22 @@ behaviour** before anything is committed.
 6. [Manual installation](#manual-installation)
 7. [Configuration](#configuration)
 8. [Your first migration, step by step](#your-first-migration-step-by-step)
-9. [Commands and skills](#commands-and-skills)
-10. [Phases](#phases)
-11. [Approvals](#approvals)
-12. [Guardrails: what Claude may and may not do](#guardrails-what-claude-may-and-may-not-do)
-13. [Scripts reference](#scripts-reference)
-14. [Where state is kept](#where-state-is-kept)
-15. [Validation and evidence](#validation-and-evidence)
-16. [Troubleshooting](#troubleshooting)
-17. [Security notes](#security-notes)
-18. [Token cost](#token-cost)
-19. [Known limits](#known-limits)
-20. [Updating and uninstalling](#updating-and-uninstalling)
-21. [Development](#development)
-22. [Pilot results](#pilot-results)
+9. [Starting from a database function (no REST endpoint needed)](#starting-from-a-database-function-no-rest-endpoint-needed)
+10. [Write endpoints and mutations](#write-endpoints-and-mutations)
+11. [Commands and skills](#commands-and-skills)
+12. [Phases](#phases)
+13. [Approvals](#approvals)
+14. [Guardrails: what Claude may and may not do](#guardrails-what-claude-may-and-may-not-do)
+15. [Scripts reference](#scripts-reference)
+16. [Where state is kept](#where-state-is-kept)
+17. [Validation and evidence](#validation-and-evidence)
+18. [Troubleshooting](#troubleshooting)
+19. [Security notes](#security-notes)
+20. [Token cost](#token-cost)
+21. [Known limits](#known-limits)
+22. [Updating and uninstalling](#updating-and-uninstalling)
+23. [Development](#development)
+24. [Pilot results](#pilot-results)
 
 ---
 
@@ -217,6 +219,7 @@ variable). It holds **no secrets**.
 | `dev_user_uuid` | Optional `x-user-id` for replays; empty sends `x-skip-permission: true` | — |
 | `attribution_patterns` | Lines rejected in commit messages | `Co-Authored-By`, `Claude`, … |
 | `approval_ttl_minutes` | Lifetime of batch approvals | `240` |
+| `live_mutation_validation` | Level 3 live mutation tests: `enabled` (default `false`), `allowed_envs` (`["dev"]`), `allowed_hosts`, `denied_field_patterns` | off |
 | `sample_size` | Rows compared per replay | `300` |
 
 **Secrets never go in the config.** The DB password is read by `psql` from `~/.pgpass`. The app
@@ -255,6 +258,56 @@ printed, logged or passed on a command line.
 At any time: `/zarthi-migration:migrate status` (where am I), `resume` (continue after a break),
 `next` (do exactly one step).
 
+## Starting from a database function (no REST endpoint needed)
+
+A function may be reached through another service's internal code, an event consumer, a scheduled
+job, or several entry points at once. The REST endpoint is **optional**.
+
+```text
+/zarthi-migration:migrate start objectives --function app_roles_request_work
+```
+
+Other starts: `--signature`, `--gql-field`, `--document`, `--method objectives:Class#method`,
+`--csv tasks.csv --row 3` (column `function`; optional `signature`, `service`, `assignee`, `task`).
+Backlog per function: `inventory.py --function F` or `--functions-csv FILE`
+(status `legacy`, `partial`, `migrated`, `unknown`).
+
+`trace_callers.py` builds the **invocation map**: every path from the function up to its entry
+point, across services (linked exactly through the generated `PATH_` constants), with the entry kind
+(`rest-endpoint`, `service-to-service`, `event-consumer`, `scheduled-job`, `background-worker`,
+`unknown`, …), the access mechanism per path (PostGraphile or database-service), and paths that look
+dead (kept legacy methods nobody calls). Example on real code:
+
+```text
+app_roles_request_work → RequestsRepository#requestWork → DatabaseRequestsModuleV1ApiService#requestToWork
+  → PUT /database/module/objective/request-work/v0.0.1 → objectives RequestModuleService#requestWork
+  → PUT /module/objective/request-work/v0.0.1 (rest-endpoint)
+```
+
+You choose which paths this migration changes (`set-path-scope`); the rest are recorded as
+remaining legacy. Unknown paths are reported with the missing evidence, never invented.
+
+**Keep the function or move it to Java?** For a unit that uses a database function, this is your
+decision: `ledger.py decide-strategy keep-function|reimplement-java --rationale "…"` (needs your
+`approve <id>`). Claude prepares the function's anatomy (validations, lookups, writes, nested
+functions, `SECURITY DEFINER`, triggers) and a comparison (KT-doc fit, atomicity, RLS, error text,
+other callers). The unit cannot reach `mapped` until you decide. Details:
+`plugins/zarthi-migration/references/function-centric.md`.
+
+## Write endpoints and mutations
+
+Writes are validated in three levels (`references/mutation-validation.md`):
+
+1. **Static** — `check_mutation.py`: mutation fields exist, V5 `input:` argument and required input
+   fields, request/response DTO mapping, maintenance-function denylist.
+2. **Unit/contract** — mandatory, never waived for writes.
+3. **Live dev mutation** — `gql_mutation_test.py`, **disabled by default**. Only on dev, an allowlisted
+   host, scope-approved mutation fields, registered test fixtures, a reversible cleanup plan and
+   declared effects, with a single-use approval for the exact plan. Cleanup is printed, never run.
+
+`gql_replay.py` still refuses every mutation. Enable level 3 only by editing your config
+(`live_mutation_validation.enabled`).
+
 ## Commands and skills
 
 | Skill | Started by | Purpose |
@@ -278,17 +331,19 @@ Only `ledger.py set-phase` moves an endpoint, and it checks a gate each time.
 | Phase | Gate checked by the script |
 |---|---|
 | `planned` | — |
-| `traced` | behaviour sheet attached |
-| `mapped` | feasibility recorded, scope approved and applied |
+| `traced` | behaviour sheet attached; non-endpoint units also need an invocation map |
+| `mapped` | feasibility recorded, scope approved and applied; function units need your strategy decision, a live invocation path and a path scope |
 | `implemented` | `audit_diff` clean (no file outside the scope) |
-| `validated` | a passing live replay **and** unit tests (or an approved `tests waived` deviation) **and** every deviation decided |
-| `validated:unit-only` | write endpoints, or no live replay approved: unit tests plus a reason |
-| `reviewed` | review evidence recorded, every deviation decided |
+| `validated` | query units: a passing live replay **and** unit tests (or an approved `tests waived` deviation) |
+| `validated:unit-only` | unit tests plus a reason; mutation units also static checks (and replay for mixed) |
+| `validated:dev-mutation` | mutation units: static + unit tests + a passing live dev mutation |
+| `reviewed` | review evidence recorded |
 | `pr` | phase `reviewed` |
 | `done` | you confirm the merge |
 
-Side states from any phase: `hold:decision` (needs your call), `blocked:db` (environment down),
-`rejected`, `superseded` (someone else merged it first).
+All validated phases, `reviewed` and `pr` also need every deviation decided. Side states from any
+phase: `hold:decision` (needs your call), `blocked:db` (environment down), `blocked:approval-required`,
+`blocked:cleanup-not-defined`, `failed`, `rejected`, `superseded` (someone else merged it first).
 
 ## Approvals
 
@@ -351,7 +406,11 @@ build · `77` approval missing.
 
 | Script | Purpose | Approval |
 |---|---|---|
-| `inventory.py` | Backlog from controller routing; work in flight on other refs/PRs (`--allow-in-progress` for pilots only) | — |
+| `inventory.py` | Backlog from controller routing; work in flight on other refs/PRs (`--allow-in-progress` for pilots only); `--function` / `--functions-csv` for a function backlog | — |
+| `trace_callers.py` | Invocation map from any start (function, field, document, method, endpoint): paths, entry kinds, mechanisms, services, possibly-dead paths | — |
+| `check_mutation.py` | Level 1 static checks for mutation documents and response-DTO mapping | — |
+| `gql_mutation_test.py` | Level 3 live dev mutation: `--plan`, then `--execute` (disabled by default, main session only) | single-use `write_test` + `db_read` |
+| `db_objects.py` | Read-only catalog: functions (volatility, writes, GraphQL exposure), definitions (secrets redacted), triggers, RLS policies | `db_read` |
 | `ledger.py` | Endpoint state: `init`, `activate`, `status`, `set-phase`, `add-evidence`, `attach`, `add-deviation`, `propose-scope`, `apply-scope`, `request-approval`, `resume` | scope changes need `scope` |
 | `introspect.py` | Live schema per env, cached; compact by default, `--full`, `--diff-env` | `net_read` |
 | `check_variables.py` | Document variables vs DTO fields vs live schema types; `filter:` → `condition:` lint; call-site counts | — |
@@ -470,7 +529,7 @@ log) is deleted.
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests      # 155 tests, standard library only
+python3 -m unittest discover -s tests      # 217 tests, standard library only
 claude plugin validate .                   # manifest and structure check
 ```
 

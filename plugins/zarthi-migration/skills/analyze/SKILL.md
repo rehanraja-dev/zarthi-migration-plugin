@@ -1,16 +1,20 @@
 ---
 name: analyze
-description: Trace a legacy Zarthi endpoint and map it to PostGraphile V5. Produces behavior sheet, live schema mapping, security context, feasibility report and scope proposal. Use at phase planned.
+description: Trace a legacy Zarthi migration unit (REST endpoint, DB function, GraphQL field, document or service method) and map it to PostGraphile V5. Behavior sheet, invocation map, strategy, feasibility, scope.
 ---
 
 # analyze
 
-Precondition: active endpoint at phase `planned` (`ledger.py status`). Script form and drafts dir
+Precondition: active unit at phase `planned` (`ledger.py status`). Script form and drafts dir
 as in the `migrate` skill. Hard rules: `${CLAUDE_PLUGIN_ROOT}/references/hard-rules.md`.
+Non-endpoint unit or a unit using a DB function: also read `references/function-centric.md`.
 
 ## 1. Trace legacy (phase planned → traced)
-1. Launch the `legacy-tracer` agent. Give it: service, `"<METHOD path>"`, controller file + method
-   (from the manifest), `base_sha`, and the template path
+0. Invocation map (every unit; mandatory unless it is an endpoint unit): `trace_callers.py
+   <same start input> --ref <base_sha> --json` → drafts, then `ledger.py set-invocation --file <map.json>`.
+   Read the heuristic links it cites before relying on them; `unknown` paths stay unknown.
+1. Launch the `legacy-tracer` agent. Give it: service, the unit (endpoint + controller, or the
+   function / method and the invocation map path), `base_sha`, and the template path
    `${CLAUDE_PLUGIN_ROOT}/references/templates/behavior-sheet.md`.
 2. Check its sheet: every behaviour cites `file:line`; spot-check two citations with Read
    (offset/limit). Unknowns go under "Open questions" as ASSUMPTION. Do not fill gaps by guessing.
@@ -26,10 +30,18 @@ and whether `src/test/java` exists. If either is missing, unit tests need an `in
 `ledger.py add-deviation --summary "tests waived: <reason>"` (the user approves it). `set-phase
 validated` refuses without unit-test evidence or an approved waiver.
 
-## 2. Write-path decision
-If the sheet has any `W*` entry (insert, update, delete, side effect), read
-`${CLAUDE_PLUGIN_ROOT}/references/write-paths.md` and `references/patterns/nested-writes.md` now.
-Read-only endpoint: skip both.
+## 2. Classify and write-path decision
+Always run `ledger.py classify --operation query|mutation|mixed [--write-kind …] [--mechanism …]
+[--triggers …] [--schema-mapping …] [--db-functions …] --source "<file:line>"` (unclassified counts
+as query; after `mapped` a change needs a `scope` grant).
+If the sheet has any `W*` entry (insert, update, delete, function call with writes, side effect):
+1. Read `${CLAUDE_PLUGIN_ROOT}/references/write-paths.md`, `references/patterns/nested-writes.md`
+   and `references/mutation-validation.md` now.
+2. With `db_read` granted: `db_objects.py --env dev triggers <table>` for every written table,
+   `db_objects.py --env dev function <name>` for every function legacy calls (secrets redacted),
+   `db_objects.py --env dev functions --like <prefix>%` to see volatility and GraphQL exposure.
+3. Record triggers, `UPDATE OF` columns and function writes in the sheet (`W*`) and as evidence.
+Read-only endpoint: skip 1–3.
 
 ## 3. Live schema mapping
 1. `ledger.py request-approval net_read --env dev --summary "introspect <types> for <endpoint>"`.
@@ -74,10 +86,18 @@ Write the smallest scope that covers the plan to `drafts/.../scope.json`:
 ```
 - `controller_switch: true` only for parallel style. In-place: list the service class with the
   methods being rewritten; `allow_new_methods` for adapter methods.
+- Mutation endpoints: add `"mutation_fields": ["<rootMutationField>", …]` — the only fields the
+  documents may call and the only ones a live dev test may execute.
 - Never list contract, shared-client, infra or SQL paths.
 
 Run `ledger.py propose-scope --json-file <drafts>/scope.json`. Show the user: verdict, scope,
 proposed deviations, ASSUMPTIONs, then the printed grant text `approve <id>`. Stop.
+
+## 6b. Strategy and path scope (units using a DB function / several paths)
+- Fill the feasibility template's strategy section from the function anatomy (`function-centric.md`),
+  then stop: the user decides via `ledger.py decide-strategy keep-function|reimplement-java
+  --rationale "..."` (scope grant). Never pick it yourself.
+- `ledger.py set-path-scope --in <paths this migration changes>`; the rest stay recorded as legacy.
 
 ## 7. After the grant
 Deviations must be decided before `validated`: ask the user to approve or reject each one now

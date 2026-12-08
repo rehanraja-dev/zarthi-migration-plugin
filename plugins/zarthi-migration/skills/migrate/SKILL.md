@@ -26,15 +26,17 @@ or into the app repo outside the manifest. Ledger files change only through `led
    asks for a pilot or replay of shipped work: `inventory.py --ref <pre-migration sha>
    --allow-in-progress` lists it as `legacy` with `replay; migrated on: ...`. Never use it for real work.
 
-### start <service> "<METHOD path>"
+### start <service> <input>
+Input: a REST endpoint, a DB function (name or signature), a GraphQL field, a document, a service
+method, or a task CSV row — see `${CLAUDE_PLUGIN_ROOT}/references/function-centric.md`.
 1. `git_safe.sh branch-check`. If it fails, stop: the user creates the personal branch
    `<task-branch>--<name>` (you cannot checkout).
-2. `inventory.py --service <service>`: the endpoint must be `legacy`, not in progress elsewhere.
-3. Find the route in the shared `dto/api/*Api.java` (Grep the path) and the controller `@Override`
-   method that implements it.
-4. `ledger.py init <service> "<METHOD path>" --controller-file <F> --controller-method <M>`
-   (style comes from config), then `ledger.py activate <service> <slug>`.
-5. Continue with the `analyze` skill.
+2. Endpoint: `inventory.py --service <service>` must show it `legacy`. Function:
+   `inventory.py --function <name>` must not show it `migrated` or migrated on another branch.
+3. Endpoint: find the route in `dto/api/*Api.java` and the controller `@Override` method, then
+   `ledger.py init <service> "<METHOD path>" --controller-file <F> --controller-method <M>`.
+   Other inputs: `ledger.py init <service> --function|--gql-field|--document|--method|--csv ...`.
+4. Continue with the `analyze` skill (it builds the invocation map).
 
 ### status
 `ledger.py status` (`--all` for every endpoint). Report phase, pending approvals, open deviations,
@@ -55,14 +57,18 @@ Run `resume`, perform exactly one step, and stop at the next approval moment or 
 | traced | analyze | `behavior-sheet.md` exists, non-empty |
 | mapped | analyze | live mapping + feasibility done, scope granted and applied |
 | implemented | implement | `audit_diff.py --endpoint` exit 0 recorded in evidence |
-| validated | validate | evidence kind `replay`, level VERIFIED |
-| validated:unit-only | validate | evidence kind `unit-tests` + `--reason` (write path or no live replay approved) |
+| validated | validate | query endpoints only: `replay` VERIFIED + unit tests (or approved waiver) |
+| validated:unit-only | validate | `unit-tests` + `--reason`; mutation/mixed also `static` (+ `replay` for mixed) |
+| validated:dev-mutation | validate | mutation/mixed: `static` + `unit-tests` + `dev-mutation` VERIFIED |
 | reviewed | review step below | evidence kind `review` |
 | pr | report-and-pr (user runs `/zarthi-migration:report-and-pr`) | phase `reviewed` |
 | done | user confirms merge | none |
 
-Side states from any phase: `hold:decision`, `blocked:db`, `rejected`, `superseded`
-(`ledger.py set-phase hold:decision --reason "<why>"`).
+All validated phases, `reviewed` and `pr` also need every deviation decided.
+Side states from any phase: `hold:decision`, `blocked:db`, `blocked:approval-required`,
+`blocked:cleanup-not-defined`, `failed`, `rejected`, `superseded`
+(`ledger.py set-phase hold:decision --reason "<why>"`). `ledger.py status` shows the operation
+(query/mutation/mixed) and the validation level reached.
 
 **Scripts, not the model, record transitions.** You only call `ledger.py set-phase <phase>`; the
 script checks the gate and writes history. If it refuses, produce the missing evidence. Never edit
@@ -89,7 +95,9 @@ script checks the gate and writes history. If it refuses, produce the missing ev
 4. Protected edits (`contract_edit`, `shared_client_edit`, `infra_edit`, `db_object_edit`): the guard
    asks. A migration should almost never need them; explain why first.
 5. `net_build` when `run_tests.sh` exits 76.
-6. `write_test` before any live write; cleanup plan first.
+6. `write_test` before any live dev mutation: single use, for the exact plan printed by
+   `gql_mutation_test.py --plan` (`references/mutation-validation.md`). Disabled unless the user
+   enabled it in config; never for staging or production.
 7. Deviation decisions (`set-deviation <id> approved|rejected` needs `scope`).
 8. `push`.
 

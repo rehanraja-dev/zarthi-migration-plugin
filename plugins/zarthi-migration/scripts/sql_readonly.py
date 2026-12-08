@@ -34,6 +34,10 @@ ALLOWED_FUNCS = {
     "ceil", "trunc", "string_agg", "array_agg", "json_agg", "jsonb_agg", "row_number", "rank",
     "dense_rank", "lag", "lead", "greatest", "least", "concat", "concat_ws", "split_part", "position",
     "replace", "cast",
+    # read-only catalog functions (v0.3.0, db_objects.py: functions, triggers, policies)
+    "pg_get_functiondef", "pg_get_triggerdef", "pg_get_function_arguments", "pg_get_function_result",
+    "pg_get_function_identity_arguments", "format_type", "pg_get_expr", "pg_get_viewdef", "obj_description",
+    "array_to_string",
 }
 # keywords that may legitimately be followed by "("
 PAREN_KEYWORDS = {

@@ -1,5 +1,9 @@
-# Migration report: <METHOD path> (<service>)
+# Migration report: <unit id> (<home service>)
 Branch: <branch> · Base: <base_ref>@<base_sha> · HEAD: <sha> · Phase: <phase>
+Unit: <endpoint | function | gql-field | document | service-method> · REST endpoint(s): <list | none>
+Function: <name(signature) | n/a> · Strategy: <keep-function | reimplement-java | n/a> (<rationale>)
+Entry: <overall entry kind> · Paths changed: <ids> · Remaining legacy: <ids> · Possibly dead: <ids>
+Services: <db access / document owner / API / callers> · Access mechanism before → after: <…>
 
 ## Summary
 <2–3 sentences: what changed, style, documents added, controller switch yes/no.>
@@ -15,6 +19,16 @@ Branch: <branch> · Base: <base_ref>@<base_sha> · HEAD: <sha> · Phase: <phase>
 
 Replays: <env>, sample <N> of <population>, <pass>/<total>; edge cases: <list>.
 Unit tests: <run_tests.sh summary line>.
+
+## Mutation section (mutation/mixed endpoints only)
+- Classification: <operation> · <write_kind> · <write_mechanism> · triggers <yes/no/unknown>
+- Database function(s): <name(signature)> | none · GraphQL field(s): <mutation_fields>
+- Document / operation: <file> / <OperationName> · Java path: <controller → service → client call>
+- Input mapping: <param → input field (type, nullability)> · Output mapping: <payload field → DTO field>
+- Side effects: <tables, trigger effects (UPDATE OF …), external calls>
+- Transaction assumptions: <one request / several requests; multi-root-field ASSUMPTION>
+- Validation level: <static | unit-only | dev-mutation> · live test: <not run (why) | plan hash, fixtures, cleanup status>
+- Outstanding approvals: <list> | none
 
 ## Review
 Reviewer findings: <count> (<resolved>/<open>); re-derived behaviours: <ids> — <match?>.

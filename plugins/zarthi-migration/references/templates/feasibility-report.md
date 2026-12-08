@@ -1,6 +1,27 @@
-# Feasibility: <METHOD path> (<service>)
+# Feasibility: <unit id: fn:… | METHOD path | doc:… | method:…> (<home service>)
 Base sha: <sha> · Style: <parallel|in-place> · Env introspected: <env> (<date>)
-Verdict: <feasible | feasible with deviations | hold:decision | blocked:db>
+REST endpoint(s): <list | none (optional)> · Verdict: <feasible | feasible with deviations | hold:decision | blocked:db>
+
+## Invocation map (omit for a single-path endpoint unit)
+| path | entry kind | entry / route | mechanism | services (db access → callers → API) | confidence | in scope? |
+|---|---|---|---|---|---|---|
+| P1 | <event-consumer> | <Class#method / route> | <database-service> | <database → objectives → -> | <exact/heuristic> | yes/no |
+Status <legacy|partial|migrated|unknown> · possibly dead: <ids> · shared documents: <name (n call sites)> ·
+unknown: <missing evidence>
+
+## Strategy (units using a database function) — the user decides
+Anatomy: validations/`RAISE` <…> · lookups <…> · writes <table: columns, order> · nested functions <…> ·
+SECURITY DEFINER <yes/no> · volatility <…> · triggers <…>
+| criterion | keep-function | reimplement-java |
+|---|---|---|
+| KT-doc fit | | |
+| atomicity | | |
+| security context (definer vs app-key RLS) | | |
+| error message parity | | |
+| triggers (`UPDATE OF`) | | |
+| nested function | | |
+| other callers (drift) | | |
+| parity risk / effort | | |
 
 ## Mapping (per legacy call)
 | call | document (new/existing, call sites) | root field / args | condition vs filter | DTOs | status |
