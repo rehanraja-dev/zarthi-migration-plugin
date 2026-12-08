@@ -6,7 +6,7 @@ REST endpoint(s): <list | none (optional)> · Verdict: <feasible | feasible with
 | path | entry kind | entry / route | mechanism | services (db access → callers → API) | confidence | in scope? |
 |---|---|---|---|---|---|---|
 | P1 | <event-consumer> | <Class#method / route> | <database-service> | <database → objectives → -> | <exact/heuristic> | yes/no |
-Status <legacy|partial|migrated|unknown> · possibly dead: <ids> · shared documents: <name (n call sites)> ·
+Status <legacy|function-backed|partial|migrated|not-referenced|unknown> · function-backed: <ids, fields> · possibly dead: <ids> · shared documents: <name (n call sites)> ·
 unknown: <missing evidence>
 
 ## Strategy (units using a database function) — the user decides

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.0 — 2026-12-08 (function-backed classification)
+
+- Fix: a function called through its PostGraphile function field was reported `migrated` (only the
+  transport had moved). New status **`function-backed`**: logic still in PostgreSQL, never migrated.
+- `trace_callers.py`: per-path status `legacy | function-backed | migrated` from the document's root
+  fields (new parser: aliases, `extend type` declarations, fragments, directives ignored); function
+  field = the start function's own field (exact) or `function_field_patterns` (default `^app[A-Z]`,
+  heuristic); CRUD names never count; unclassified fields stay `migrated` (no downgrade without
+  evidence). Overall status adds `not-referenced` (no reference left: reimplemented or SQL/trigger/
+  frontend caller — checked, never assumed). New fields `start_allowed` (yes | no | ask),
+  `function_backed_paths`, `function_fields`, `logic_in_database`.
+- `inventory.py --function`: `start` column and legend; `start --function` accepts legacy, partial and
+  function-backed, refuses migrated, asks for not-referenced/unknown.
+- `ledger.py`: `set-invocation` stores per-path status and refuses a `migrated` map for a function
+  unit; a function-backed path makes any unit need the strategy decision; `status` lists
+  function-backed paths; `decide-strategy` explains what each choice means for those paths. Strategy is
+  still never chosen automatically; invocation, path-scope and approval gates unchanged.
+- Config: `function_field_patterns`. Tests: 18 new (235 total).
+
 ## 0.4.0 — 2026-12-08 (function-centric discovery, strategy decision)
 
 - `trace_callers.py`: function-centric, invocation-path-aware discovery from any start (function,

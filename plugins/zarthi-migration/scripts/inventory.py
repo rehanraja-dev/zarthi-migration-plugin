@@ -551,7 +551,7 @@ def function_backlog(args):
         return zmlib.EXIT_USAGE
     rows = []
     for name in names:
-        tracer = tc.Tracer(tc.Repo(zmlib.app_repo(cfg), args.ref))
+        tracer = tc.Tracer(tc.Repo(zmlib.app_repo(cfg), args.ref), function_field_patterns=cfg.get("function_field_patterns"))
         ns = argparse.Namespace(function=name, gql_field=None, document=None, method=None, endpoint=None)
         try:
             seeds, meta = tc.resolve(tracer, ns)
@@ -560,7 +560,9 @@ def function_backlog(args):
             print("environment unavailable: %s" % exc, file=sys.stderr)
             return zmlib.EXIT_ENV
         res = tc.summarize(paths, meta, tracer.notes)
-        rows.append({"function": name, "status": res["status"], "overall_entry": res["overall_entry"],
+        rows.append({"function": name, "status": res["status"], "start": res["start_allowed"],
+                     "function_backed_paths": res["function_backed_paths"],
+                     "overall_entry": res["overall_entry"],
                      "paths": len(paths), "possibly_dead": len(res["possibly_dead_paths"]),
                      "services": res["services"], "rest_endpoints": sorted({p["entry"]["detail"] for p in paths
                                                                           if p["entry"]["kind"] == "rest-endpoint"})})
@@ -568,11 +570,17 @@ def function_backlog(args):
     if args.json:
         print(json.dumps({"functions": rows}, indent=1))
     else:
-        print("function | status | entry | paths (dead) | services | rest endpoints (optional)")
+        print("function | status | start | entry | paths (dead) | services | rest endpoints (optional)")
         for r in rows:
-            print("%s | %s | %s | %d (%d) | %s | %s" % (r["function"], r["status"], r["overall_entry"], r["paths"],
-                                                       r["possibly_dead"], ",".join(r["services"]) or "-",
-                                                       "; ".join(r["rest_endpoints"]) or "-"))
+            print("%s | %s | %s | %s | %d (%d) | %s | %s" % (r["function"], r["status"], r["start"], r["overall_entry"],
+                                                            r["paths"], r["possibly_dead"], ",".join(r["services"]) or "-",
+                                                            "; ".join(r["rest_endpoints"]) or "-"))
+        if any(r["status"] == "function-backed" or r["function_backed_paths"] for r in rows):
+            print("function-backed = called through a PostGraphile function field: transport moved, logic still in "
+                  "PostgreSQL (not migrated; keep-function vs reimplement-java is the user's decision)")
+        if any(r["start"] == "ask" for r in rows):
+            print("start ask = not-referenced/unknown: check the catalog (db_objects.py, needs db_read) and the "
+                  "ledger before starting; never assume it is reimplemented or dead")
     return zmlib.EXIT_OK
 
 

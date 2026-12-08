@@ -201,9 +201,17 @@ def unit_of(man):
     return man.get("unit") or {"kind": "endpoint", "id": man.get("endpoint")}
 
 
+def function_backed_paths(man):
+    """Invocation paths that call a database function field through PostGraphile (logic still in PostgreSQL)."""
+    inv = man.get("invocation") or {}
+    return [p["id"] for p in inv.get("paths") or [] if p.get("function_backed") and not p.get("possibly_dead")]
+
+
 def uses_db_function(man):
+    inv = man.get("invocation") or {}
     return bool(man.get("function") or (man.get("classification") or {}).get("db_functions")
-                or unit_of(man)["kind"] == "function")
+                or unit_of(man)["kind"] == "function"
+                or inv.get("status") == "function-backed" or function_backed_paths(man))
 
 
 def summary(man):
@@ -211,7 +219,8 @@ def summary(man):
     return {"service": man.get("service"), "endpoint": man.get("endpoint"), "phase": man.get("phase"),
             "unit": unit_of(man), "strategy": (man.get("strategy") or {}).get("decision"),
             "invocation": {"overall_entry": inv.get("overall_entry"), "status": inv.get("status"),
-                           "paths": len(inv.get("paths") or []), "in_scope": man.get("paths_in_scope") or []},
+                           "paths": len(inv.get("paths") or []), "in_scope": man.get("paths_in_scope") or [],
+                           "function_backed": function_backed_paths(man)},
             "operation": operation(man), "validation_level": validation_level(man),
             "classified": bool(man.get("classification")),
             "style": man.get("style"), "allow_paths": len(man.get("allow_paths") or []),
@@ -246,7 +255,9 @@ def cmd_status(a, cfg):
                    + (f", open deviations {','.join(r['open_deviations'])}" if r["open_deviations"] else "")
                    + (f", strategy {r['strategy']}" if r["strategy"] else "")
                    + (f", invocation {inv['overall_entry']}/{inv['status']} ({inv['paths']} paths, in scope "
-                      f"{','.join(inv['in_scope']) or '-'})" if inv["overall_entry"] else ""))
+                      f"{','.join(inv['in_scope']) or '-'}"
+                      + (f", function-backed {','.join(inv['function_backed'])}" if inv["function_backed"] else "")
+                      + ")" if inv["overall_entry"] else ""))
     out.append(f"approvals: {len(pending)} pending, {len(granted)} granted")
     for x in pending[:10]:
         out.append(f"  pending {x['id']} {x['class']} {x.get('env') or ''} - {x.get('summary', '')}")
@@ -613,7 +624,16 @@ def cmd_decide_strategy(a, cfg):
                        "approval": appr.get("id")}
     save(cfg, svc, slug, man)
     event(cfg, "decide_strategy", decision="allow", detail=a.decision)
-    return f"strategy for {unit_of(man)['id']}: {a.decision}"
+    fb = function_backed_paths(man)
+    note = ""
+    if fb and a.decision == "keep-function":
+        note = (f"; note: {','.join(fb)} already call the function through PostGraphile - keep-function leaves "
+                f"them as they are (no code change; the logic stays in PostgreSQL); legacy paths in scope move to "
+                f"the function field")
+    elif fb:
+        note = (f"; note: {','.join(fb)} call the function through PostGraphile - reimplement-java replaces "
+                f"those calls with Java + CRUD documents (atomicity, RLS and error parity are review checks)")
+    return f"strategy for {unit_of(man)['id']}: {a.decision}{note}"
 
 
 def cmd_set_invocation(a, cfg):
@@ -625,6 +645,11 @@ def cmd_set_invocation(a, cfg):
         raise Fail(f"cannot read invocation map: {e}", zmlib.EXIT_USAGE)
     if "paths" not in data or "overall_entry" not in data:
         raise Fail("not a trace_callers.py --json output", zmlib.EXIT_USAGE)
+    if unit_of(man)["kind"] == "function" and data.get("status") == "migrated":
+        raise Fail("the invocation map says migrated (every live path uses data/CRUD fields only): there is no "
+                   "function logic left to migrate for this unit. A function still called through its GraphQL "
+                   "field is function-backed, not migrated; rerun trace_callers.py --function <name> --json",
+                   zmlib.EXIT_USAGE)
     raw = open(a.file, "rb").read()
     sha = hashlib.sha256(raw).hexdigest()
     dest = zmlib.endpoint_dir(svc, slug, cfg) / "evidence"
@@ -634,13 +659,17 @@ def cmd_set_invocation(a, cfg):
     paths = [{"id": p.get("id"), "entry": p.get("entry", {}).get("kind"), "detail": p.get("entry", {}).get("detail"),
               "mechanism": p.get("mechanism"), "confidence": p.get("confidence"),
               "possibly_dead": bool(p.get("possibly_dead")), "services": p.get("services"),
+              "status": p.get("status"), "function_backed": bool(p.get("function_backed")),
+              "function_fields": p.get("function_fields") or [],
               "from": "%s#%s" % (p["hops"][0].get("class"), p["hops"][0].get("method")) if p.get("hops") else None,
               "to": "%s#%s" % (p["hops"][-1].get("class"), p["hops"][-1].get("method")) if p.get("hops") else None,
               "route": next((h.get("route") for h in reversed(p.get("hops") or []) if h.get("route")), None)}
              for p in data["paths"]]
     man["invocation"] = {k: data.get(k) for k in ("overall_entry", "entry_kinds", "status", "mechanisms",
                                                      "partially_migrated", "services", "multi_service",
-                                                     "shared_documents", "possibly_dead_paths", "missing_evidence")}
+                                                     "shared_documents", "possibly_dead_paths", "missing_evidence",
+                                                     "function_backed_paths", "function_fields",
+                                                     "logic_in_database", "start_allowed")}
     man["invocation"].update(paths=paths, start=data.get("start"), evidence=f"evidence/{name}#{sha}")
     routes = sorted({p["route"] for p in paths if p["entry"] == "rest-endpoint" and p["route"]})
     man["rest_endpoints"] = routes  # optional metadata: may be empty

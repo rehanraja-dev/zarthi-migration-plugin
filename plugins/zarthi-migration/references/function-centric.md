@@ -22,9 +22,18 @@ Per path: hops (`file:line`), entry kind (`rest-endpoint`, `service-to-service`,
 `event-consumer`, `scheduled-job`, `background-worker`, `direct-database-access`, `unknown`),
 mechanism (`postgraphile`, `postgraphile-raw`, `database-service`, `raw-sql`), confidence
 (`exact` constant/string links, `heuristic` method-name links), services (db access, document owner,
-API, callers). Summary: `multiple-entry-points`, status (`legacy`, `partial`, `migrated`,
-`unknown`), shared documents, **possibly dead** paths (end at code nobody calls, e.g. a kept legacy
-method in the parallel style).
+API, callers). Summary: `multiple-entry-points`, status, shared documents, **possibly dead** paths
+(end at code nobody calls, e.g. a kept legacy method in the parallel style).
+
+Status describes where the **logic** lives, not only the transport. Per live path: `legacy`
+(database-service / raw SQL), `function-backed` (a PostGraphile call whose root field is a database
+function field: the start function's own field = exact; `function_field_patterns`, default
+`^app[A-Z]` = heuristic), `migrated` (data/CRUD root fields only; an unclassified field is never
+downgraded without evidence). Overall: one category → its name; several → `partial`; no reference
+→ `not-referenced` (reimplemented, or reached from SQL/triggers/views/frontend: check, never
+assume); no live path → `unknown`. `function-backed` is **never** migrated: start accepts it, and
+`set-invocation` refuses a `migrated` map for a function unit. A function-backed path makes the unit
+use a database function, so `mapped` needs the strategy decision even for an endpoint unit.
 
 Rules:
 - Never invent a path or endpoint. A path without an entry point is `unknown` with the missing
@@ -61,7 +70,9 @@ but an existing function may still be kept for parity reasons. Prepare the decis
 3. `set-phase hold:decision --reason "strategy decision needed"` and ask in full sentences.
 
 After the decision: **keep-function** → documents call only that function field (in
-`mutation_fields`); parity = input/output mapping and error text. **reimplement-java** → every
+`mutation_fields`); parity = input/output mapping and error text. Paths already `function-backed`
+need no code change under keep-function (only legacy paths in scope move); under reimplement-java
+they are the paths that change. **reimplement-java** → every
 anatomy step maps to Java or a CRUD document; atomicity, RLS and error parity are explicit review
 checks; any atomicity loss is a deviation the user approves. Never create or modify database
 functions (`*.sql` edits need `db_object_edit`).

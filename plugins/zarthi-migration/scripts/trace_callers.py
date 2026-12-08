@@ -13,6 +13,19 @@ the entry points, and reports each invocation path with:
 Summary: overall entry classification (multiple-entry-points when several), shared callers,
 shared documents, and whether the function is partially migrated (mechanisms differ by path).
 
+Status (v0.5.0) — where the logic lives, not only the transport. Per live path:
+  legacy          database-service / raw-sql call
+  function-backed PostGraphile call whose root field is a database FUNCTION field (the function's
+                  own field when started with --function: exact; a field matching
+                  `function_field_patterns`, default ^app[A-Z]: heuristic). Transport moved, logic
+                  still in PostgreSQL. Never "migrated".
+  migrated        PostGraphile call with only data/CRUD root fields (or unclassified ones: an
+                  existing migrated path is never downgraded without evidence)
+Overall: one category -> that name; several -> partial; no reference at all for a
+function/field/document start -> not-referenced (reimplemented, or called only from SQL, triggers,
+views, the frontend or a dynamic name: check, never assume); no live path -> unknown.
+`start --function` accepts legacy, partial and function-backed; refuses migrated.
+
 Static analysis (git grep + Java method boundaries): Spring injection by interface, reflection
 and dynamic document names can hide callers. Links found by method name are "heuristic"; a path
 that ends without an entry point is "unknown" with the reason. Nothing is invented.
@@ -39,6 +52,17 @@ ENTRY_ANNOTATIONS = {"KafkaListener": "event-consumer", "RabbitListener": "event
                      "EventListener": "event-consumer", "TransactionalEventListener": "event-consumer",
                      "JmsListener": "event-consumer", "Scheduled": "scheduled-job"}
 MAX_FANOUT = 40
+DEFAULT_FUNCTION_FIELD_PATTERNS = (r"^app[A-Z]",)  # Zarthi convention: database functions are app_*
+# standard PostGraphile CRUD / lookup root fields: never treated as function fields
+CRUD_FIELD = re.compile(r"^(all[A-Z]\w*|(create|update|delete)[A-Z]\w*|\w+By[A-Z]\w*|node|nodeId|query)$")
+START_OK = ("legacy", "partial", "function-backed")
+
+
+def start_decision(status):
+    """Whether `start --function` may initialise a unit for this status: yes | no | ask."""
+    if status in START_OK:
+        return "yes"
+    return "no" if status == "migrated" else "ask"
 
 
 class GitError(Exception):
@@ -139,6 +163,44 @@ def methods_of(text):
     return out
 
 
+def root_fields(doc_text):
+    """Root fields selected by the operations in a GraphQL document (aliases resolved). Type-system
+    definitions (`extend type Mutation {...}`, `input`, `type`, ...) and fragments are ignored."""
+    text = re.sub(r"#[^\n]*", "", doc_text)
+    text = re.sub(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"', '""', text)
+    out, i, n = [], 0, len(text)
+    while i < n:
+        m = re.compile(r"\s*(query|mutation|subscription|extend|type|input|enum|scalar|interface|union|"
+                       r"schema|directive|fragment)?[^{]*\{").match(text, i)
+        if not m:
+            break
+        is_op = m.group(1) in ("query", "mutation", "subscription") or (
+            m.group(1) is None and not text[i:m.end()].strip().strip("{").strip())
+        j, depth, paren, body_start = m.end(), 1, 0, m.end()
+        while j < n and depth:
+            c = text[j]
+            if c == "(":
+                paren += 1
+            elif c == ")":
+                paren -= 1
+            elif paren == 0 and c == "{":
+                depth += 1
+            elif paren == 0 and c == "}":
+                depth -= 1
+            elif is_op and depth == 1 and paren == 0 and (c.isalpha() or c == "_") and \
+                    (j == body_start or not (text[j - 1].isalnum() or text[j - 1] in "_.@")):
+                if text[:j].rstrip().endswith("..."):
+                    w = re.compile(r"on\s+\w+|\w+").match(text, j)  # inline fragment / spread: not a field
+                else:
+                    w = re.compile(r"(\w+)(\s*:\s*(\w+))?").match(text, j)
+                    out.append(w.group(3) or w.group(1))
+                j = w.end()
+                continue
+            j += 1
+        i = j
+    return [f for f in dict.fromkeys(out) if f != "__typename"]
+
+
 def line_offset(text, line):
     off = 0
     for _ in range(line - 1):
@@ -185,9 +247,35 @@ def is_controller(path):
 
 # ---------------------------------------------------------------- tracer
 class Tracer:
-    def __init__(self, repo, max_depth=10):
+    def __init__(self, repo, max_depth=10, function_field_patterns=None):
         self.repo, self.max_depth = repo, max_depth
         self.notes, self.route_cache = [], {}
+        self.start_function_field = None  # set by resolve() for a --function start (exact evidence)
+        pats = function_field_patterns if function_field_patterns is not None else DEFAULT_FUNCTION_FIELD_PATTERNS
+        self.function_patterns = [re.compile(p) for p in pats]
+
+    def field_kind(self, field):
+        """(kind, confidence): function exact|heuristic, or data (CRUD/unclassified, never downgraded)."""
+        if field and field == self.start_function_field:
+            return "function", "exact"
+        if field and not CRUD_FIELD.match(field) and any(p.search(field) for p in self.function_patterns):
+            return "function", "heuristic"
+        return "data", None
+
+    def doc_roots(self, doc):
+        hits = self.repo.grep(".", [":(glob)backend/services/*/src/main/resources/graphql-documents/**/%s.graphql" % doc],
+                              files_only=True)
+        roots = []
+        for path, _, _ in hits:
+            roots += [f for f in root_fields(self.repo.text(path)) if f not in roots]
+        return roots
+
+    def function_tag(self, fields):
+        """Node extras marking a PostGraphile call as function-backed (logic still in PostgreSQL)."""
+        fn = [(f, c) for f, (k, c) in ((f, self.field_kind(f)) for f in fields) if k == "function"]
+        return {"root_fields": list(fields), "function_fields": [f for f, _ in fn],
+                "function_backed": bool(fn),
+                "function_confidence": ("exact" if any(c == "exact" for _, c in fn) else "heuristic") if fn else None}
 
     def node(self, path, line, kind, confidence, mechanism=None, extra=None):
         text = self.repo.text(path)
@@ -210,15 +298,15 @@ class Tracer:
 
     def doc_call_nodes(self, doc):
         nodes = []
+        extra = dict(self.function_tag(self.doc_roots(doc)), document=doc)
         for path, line, txt in self.repo.grep('"%s"' % doc, [JAVA_ALL], fixed=True):
             const = re.search(r"static\s+final\s+String\s+(\w+)\s*=", txt)
             if const:
                 for p2, l2, t2 in self.repo.grep(const.group(1), [path], fixed=True, word=True):
                     if l2 != line:
-                        nodes.append(self.node(p2, l2, "postgraphile-call", "exact", "postgraphile",
-                                               {"document": doc}))
+                        nodes.append(self.node(p2, l2, "postgraphile-call", "exact", "postgraphile", dict(extra)))
             else:
-                nodes.append(self.node(path, line, "postgraphile-call", "exact", "postgraphile", {"document": doc}))
+                nodes.append(self.node(path, line, "postgraphile-call", "exact", "postgraphile", dict(extra)))
         return [n for n in nodes if n["method"]]
 
     def sql_nodes(self, fn):
@@ -236,7 +324,8 @@ class Tracer:
     def raw_gql_nodes(self, field):
         nodes = []
         for path, line, txt in self.repo.grep(field + "(", [JAVA_ALL], fixed=True):
-            n = self.node(path, line, "postgraphile-raw-call", "exact", "postgraphile-raw", {"field": field})
+            n = self.node(path, line, "postgraphile-raw-call", "exact", "postgraphile-raw",
+                          dict(self.function_tag([field]), field=field))
             if n["method"]:
                 nodes.append(n)
         return nodes
@@ -367,8 +456,21 @@ class Tracer:
         return {"hops": trail, "entry": {"kind": kind, "detail": detail, "service": trail[-1]["service"],
                                          "location": "%s:%s" % (trail[-1]["file"], trail[-1].get("method_line"))},
                 "mechanism": seed.get("mechanism"), "confidence": min_conf(trail),
+                "function_backed": bool(seed.get("function_backed")),
+                "function_fields": seed.get("function_fields") or [],
+                "function_confidence": seed.get("function_confidence"),
+                "status": path_status(seed.get("mechanism"), seed.get("function_backed")),
                 "services": {"db_access": seed["service"], "document_owner": seed["service"] if seed.get("document") else None,
                              "api": api, "callers": sorted(set(s for s in services[1:] if s and s != seed["service"]))}}
+
+
+def path_status(mechanism, function_backed):
+    """legacy | function-backed | migrated | unclassified (no database-access seed, e.g. endpoint start)."""
+    if mechanism in ("database-service", "raw-sql"):
+        return "legacy"
+    if mechanism in ("postgraphile", "postgraphile-raw"):
+        return "function-backed" if function_backed else "migrated"
+    return "unclassified"
 
 
 def min_conf(trail):
@@ -383,6 +485,7 @@ def resolve(tracer, args):
         if args.function:
             fn = args.function.split("(")[0].split(".")[-1]
             field = to_camel(fn)
+            tracer.start_function_field = field  # the function's own GraphQL field: exact evidence
         elif args.gql_field:
             field, fn = args.gql_field, to_snake(args.gql_field)
         else:
@@ -455,15 +558,30 @@ def summarize(paths, meta, notes):
     services = sorted({h["service"] for p in paths for h in p["hops"] if h["service"]})
     for i, p in enumerate(paths, 1):
         p["id"] = "P%d" % i
+        p.setdefault("status", path_status(p.get("mechanism"), p.get("function_backed")))
+    cats = {p["status"] for p in live} - {"unclassified"}
+    if not paths:
+        status = "not-referenced" if (meta.get("function") or meta.get("gql_field") or meta.get("documents")) \
+            else "unknown"
+    elif not live or not cats:
+        status = "unknown"
+    elif len(cats) > 1:
+        status = "partial"
+    else:
+        status = cats.pop()
+    fb = [p for p in live if p["status"] == "function-backed"]
     return {"start": meta, "overall_entry": overall, "entry_kinds": kinds, "entry_points": len(entries),
             "paths": paths, "mechanisms": mechs, "partially_migrated": partial,
             "possibly_dead_paths": [p["id"] for p in paths if p["possibly_dead"]],
-            "status": ("unknown" if not live else "partial" if partial else
-                       "migrated" if mechs and set(mechs) <= {"postgraphile", "postgraphile-raw"} else "legacy"),
+            "status": status, "start_allowed": start_decision(status),
+            "function_backed_paths": [p["id"] for p in fb],
+            "function_fields": sorted({f for p in fb for f in p["function_fields"]}),
+            "logic_in_database": any(p["status"] in ("legacy", "function-backed") for p in live),
             "shared_documents": {d: len(s) for d, s in doc_sites.items() if len(s) > 1},
             "services": services, "multi_service": len(services) > 1, "notes": notes,
             "missing_evidence": ([] if paths else [
-                "no Java reference to the function, GraphQL field or documents was found; it may be called only "
+                "no Java reference to the function, GraphQL field or documents was found; it may already be "
+                "reimplemented in Java/CRUD (confirm in the ledger or git history), or be called only "
                 "from other SQL functions, triggers or views (check db_objects.py function/triggers), from the "
                 "frontend through PostGraphile directly, or by a dynamic name"])}
 
@@ -471,12 +589,16 @@ def summarize(paths, meta, notes):
 def render(res):
     s = res["start"]
     lines = ["start: %s" % ", ".join("%s=%s" % (k, v) for k, v in s.items() if v),
-             "overall entry: %s · paths: %d · status: %s · mechanisms: %s · services: %s"
+             "overall entry: %s · paths: %d · status: %s · mechanisms: %s · services: %s · start: %s"
              % (res["overall_entry"], len(res["paths"]), res["status"], ",".join(res["mechanisms"]) or "-",
-                ",".join(res["services"]) or "-")]
+                ",".join(res["services"]) or "-", res.get("start_allowed", "-"))]
+    if res.get("function_backed_paths"):
+        lines.append("function-backed: %s call database function field(s) %s through PostGraphile - transport "
+                     "moved, logic still in PostgreSQL (not migrated; strategy is the user's decision)"
+                     % (",".join(res["function_backed_paths"]), ",".join(res["function_fields"])))
     for p in res["paths"]:
-        lines.append("%s%s [%s, %s, %s] entry %s (%s)" % (p["id"], " POSSIBLY DEAD" if p.get("possibly_dead") else "",
-                                                           p["mechanism"], p["confidence"],
+        lines.append("%s%s [%s, %s, %s, %s] entry %s (%s)" % (p["id"], " POSSIBLY DEAD" if p.get("possibly_dead") else "",
+                                                           p.get("status", "-"), p["mechanism"], p["confidence"],
                                                          "callers " + ",".join(p["services"]["callers"]) if p["services"]["callers"] else "single service",
                                                          p["entry"]["kind"], p["entry"]["detail"]))
         for h in p["hops"]:
@@ -509,7 +631,7 @@ def main(argv=None):
     except (Exception, SystemExit) as exc:
         print("config error: %s" % exc, file=sys.stderr)
         return zmlib.EXIT_USAGE
-    tracer = Tracer(Repo(zmlib.app_repo(cfg), args.ref), args.max_depth)
+    tracer = Tracer(Repo(zmlib.app_repo(cfg), args.ref), args.max_depth, cfg.get("function_field_patterns"))
     try:
         seeds, meta = resolve(tracer, args)
         paths = []

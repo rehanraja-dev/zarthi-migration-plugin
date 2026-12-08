@@ -67,6 +67,9 @@
   ],
   "approval_ttl_minutes": 240,
   "sample_size": 300,
+  "function_field_patterns": [
+    "^app[A-Z]"
+  ],
   "live_mutation_validation": {
     "enabled": false,
     "allowed_envs": [

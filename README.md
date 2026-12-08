@@ -1,6 +1,6 @@
 # Zarthi Migration Plugin for Claude Code
 
-**Version 0.4.0** · Claude Code plugin · Python standard library only · 217 tests
+**Version 0.5.0** · Claude Code plugin · Python standard library only · 235 tests
 
 A guarded, step-by-step workflow for moving Zarthi backend endpoints off `database-service`
 (JPA, called over HTTP through `GenericWebClientService`) and onto **PostGraphile V5** `.graphql`
@@ -269,8 +269,20 @@ job, or several entry points at once. The REST endpoint is **optional**.
 
 Other starts: `--signature`, `--gql-field`, `--document`, `--method objectives:Class#method`,
 `--csv tasks.csv --row 3` (column `function`; optional `signature`, `service`, `assignee`, `task`).
-Backlog per function: `inventory.py --function F` or `--functions-csv FILE`
-(status `legacy`, `partial`, `migrated`, `unknown`).
+Backlog per function: `inventory.py --function F` or `--functions-csv FILE`.
+
+| status | meaning | `start --function` |
+|---|---|---|
+| `legacy` | called through database-service or raw SQL | yes |
+| `function-backed` | called through its PostGraphile function field: transport moved, **logic still in PostgreSQL** | yes |
+| `partial` | paths differ (e.g. one legacy, one function-backed) | yes |
+| `migrated` | only data/CRUD fields are used | no |
+| `not-referenced` | no Java or document reference: reimplemented, or called from SQL/triggers/frontend — check | ask |
+| `unknown` | no live path (all possibly dead or unresolved) | ask |
+
+Function fields are detected exactly for the function you start from, and by naming
+(`function_field_patterns`, default `^app[A-Z]`) for other documents. CRUD names (`allX`,
+`createX`, `xById`, …) never count as functions, and a field that matches neither stays `migrated`.
 
 `trace_callers.py` builds the **invocation map**: every path from the function up to its entry
 point, across services (linked exactly through the generated `PATH_` constants), with the entry kind
@@ -529,7 +541,7 @@ log) is deleted.
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests      # 217 tests, standard library only
+python3 -m unittest discover -s tests      # 235 tests, standard library only
 claude plugin validate .                   # manifest and structure check
 ```
 

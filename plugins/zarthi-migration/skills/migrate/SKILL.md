@@ -32,7 +32,12 @@ method, or a task CSV row — see `${CLAUDE_PLUGIN_ROOT}/references/function-cen
 1. `git_safe.sh branch-check`. If it fails, stop: the user creates the personal branch
    `<task-branch>--<name>` (you cannot checkout).
 2. Endpoint: `inventory.py --service <service>` must show it `legacy`. Function:
-   `inventory.py --function <name>` must not show it `migrated` or migrated on another branch.
+   `inventory.py --function <name>` column `start`: `yes` (`legacy`, `partial`, `function-backed`)
+   → continue; `no` (`migrated`: only CRUD fields left) → stop; `ask` (`not-referenced`, `unknown`)
+   → tell the user it may be reimplemented or called from SQL/triggers/frontend, check the catalog
+   with `db_objects.py` (needs `db_read`) and wait. Never start one being migrated on another branch.
+   `function-backed` = already called through its PostGraphile function field, logic still in
+   PostgreSQL: it is **not** migrated, and the strategy stays the user's decision.
 3. Endpoint: find the route in `dto/api/*Api.java` and the controller `@Override` method, then
    `ledger.py init <service> "<METHOD path>" --controller-file <F> --controller-method <M>`.
    Other inputs: `ledger.py init <service> --function|--gql-field|--document|--method|--csv ...`.
