@@ -60,8 +60,9 @@ Run `resume`, perform exactly one step, and stop at the next approval moment or 
 |---|---|---|
 | planned | start | none |
 | traced | analyze | `behavior-sheet.md` exists, non-empty |
-| mapped | analyze | scope granted and applied, live mapping and feasibility complete, and a verified legacy baseline for each REST write scenario |
-| implemented | implement | `audit_diff.py --endpoint` exit 0 recorded in evidence |
+| mapped | analyze | scope granted and applied, live mapping and feasibility complete, and a verified legacy baseline for each REST write scenario or a recorded waiver |
+| implemented | implement | Fresh audit of the current diff passes |
+| validated:parity-waived | validate | Recorded lead decision, clean audit, static checks and unit tests. Mixed units also need read replay. Live parity remains unverified |
 | validated | validate | query endpoints only: `replay` VERIFIED + unit tests (or approved waiver) |
 | validated:endpoint-parity | validate | REST writes: VERIFIED static checks, unit tests and endpoint comparison for every scenario. Mixed units also need read replay |
 | validated:unit-only | validate | Unit tests and a reason. For writes with approved non-REST deviation, also static checks and read replay if mixed |
@@ -102,10 +103,13 @@ script checks the gate and writes history. If it refuses, produce the missing ev
 4. Blocker or major findings: fix within scope, rerun `validate`, review again.
 5. `ledger.py set-phase reviewed`.
 
-## Approval moments (stop and wait each time)
+## Approval plans
+
+Reuse valid reads. Group existing approval IDs with `ledger.py approval-plan <ids...>`
+so the user can approve a phase in one reply.
 1. Plan/scope after analyze (`propose-scope` → grant → `apply-scope <id>`).
 2. `net_read` per env before `introspect.py` / `gql_replay.py`.
-3. `db_read` per env before any `sql_readonly.py`. Ask even for reads.
+3. `db_read` per env before the first read. Reuse it for snapshots, fixture preflight and catalog checks.
 4. Protected edits (`contract_edit`, `shared_client_edit`, `infra_edit`, `db_object_edit`): the guard
    asks. A migration should almost never need them; explain why first.
 5. `net_build` when `run_tests.sh` exits 76.
@@ -116,7 +120,8 @@ script checks the gate and writes history. If it refuses, produce the missing ev
    single-use grant, and confirm `db_read` for the before/after snapshots. See
    `${CLAUDE_PLUGIN_ROOT}/references/endpoint-parity.md`.
 8. Deviation decisions (`set-deviation <id> approved|rejected` needs `scope`).
-9. `push`.
+9. `push`, after `git_safe.sh pr-base-check` verifies the current task parent.
+10. `local_service` for the executable JAR, profile and loopback port if a service launch is needed.
 
 The script prints the id and the exact grant text. Show it verbatim. The user types
 `approve <id>` (or `deny <id>`) in chat, or runs `python3 <plugin>/scripts/approve.py grant <id>`

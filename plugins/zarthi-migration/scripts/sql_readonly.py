@@ -37,7 +37,7 @@ ALLOWED_FUNCS = {
     # read-only catalog functions (v0.3.0, db_objects.py: functions, triggers, policies)
     "pg_get_functiondef", "pg_get_triggerdef", "pg_get_function_arguments", "pg_get_function_result",
     "pg_get_function_identity_arguments", "format_type", "pg_get_expr", "pg_get_viewdef", "obj_description",
-    "array_to_string",
+    "array_to_string", "has_table_privilege", "row_security_active",
 }
 # keywords that may legitimately be followed by "("
 PAREN_KEYWORDS = {

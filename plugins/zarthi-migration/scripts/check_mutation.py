@@ -195,16 +195,23 @@ def check_mutation_op(res, op, frags, schema, rindex, cfg, dto_spec):
                 res["errors"].append("%s matches the maintenance/admin denylist (%s): not a migration target "
                                      "without explicit user approval" % (r["name"], p))
                 break
-        if not r["selections"]:
-            res["errors"].append("%s: payload needs a selection set" % r["name"])
-        else:
+        fdef = schema.field(mroot, r["name"]) if mroot else None
+        output = schema.types.get(cv.named_type(fdef["type"]), {}) if fdef else {}
+        leaf = output.get("kind") in ("SCALAR", "ENUM")
+        if leaf and r["selections"]:
+            res["errors"].append("%s: scalar or enum result cannot have a selection set" % r["name"])
+        elif not leaf and r["selections"]:
             data_fields = [s for s in _expand(r["selections"], frags) if s["name"] not in PAYLOAD_META]
             if not data_fields:
                 res["warnings"].append("%s: payload selects no data field (void function, or result not read?)"
                                        % r["name"])
+        elif not leaf and not r["selections"]:
+            if fdef:
+                res["errors"].append("%s: payload needs a selection set" % r["name"])
+            elif schema is None:
+                res["warnings"].append("%s: use the live schema to verify the scalar or object result" % r["name"])
         if schema is None:
             continue
-        fdef = schema.field(mroot, r["name"]) if mroot else None
         if fdef is None:
             res["errors"].append("%s is not a field of %s in the live schema" % (r["name"], mroot or "Mutation"))
             continue

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Safe git writes for the zarthi-migration plugin.
 #   git_safe.sh branch-check
+#   git_safe.sh pr-base-check                              (fetches the current parent and checks ancestry)
 #   git_safe.sh status
 #   git_safe.sh commit --message-file F -- <paths...>   (paths must be in the active manifest allowlist)
 #   git_safe.sh push                                     (needs a granted `push` approval; consumed on success)
@@ -27,10 +28,31 @@ branch_check() {
   echo "branch ok: $br"
 }
 
+pr_base_check() {
+  local br parent remote_ref
+  br="$(git branch --show-current)"
+  parent="${br%%--*}"
+  if [ -z "$parent" ] || [ "$parent" = "$br" ]; then
+    echo "git_safe: could not identify this branch's task parent" >&2
+    return 1
+  fi
+  remote_ref="refs/remotes/origin/$parent"
+  git fetch --no-tags origin "+refs/heads/$parent:$remote_ref" || return 75
+  if ! git merge-base --is-ancestor "$remote_ref" HEAD; then
+    echo "git_safe: $br is not based on the current origin/$parent" >&2
+    echo "If the parent was rewritten, cut a new branch and cherry-pick only the migration commits." >&2
+    return 1
+  fi
+  echo "current PR parent: $parent ($(git rev-parse --short "$remote_ref"))"
+}
+
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 case "$cmd" in
   branch-check)
     branch_check; exit $? ;;
+  pr-base-check)
+    branch_check >/dev/null || exit 1
+    pr_base_check; exit $? ;;
   status)
     echo "branch: $(git branch --show-current)"
     git status --short --untracked-files=all | head -150
@@ -65,6 +87,7 @@ case "$cmd" in
   push)
     branch_check >/dev/null || exit 1
     ZM approval push >/dev/null || exit 77
+    pr_base_check || exit $?
     br="$(git branch --show-current)"
     git push -u origin "$br" || exit 75
     ZM approval push --consume >/dev/null

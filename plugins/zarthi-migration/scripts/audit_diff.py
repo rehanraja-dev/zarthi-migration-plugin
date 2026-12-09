@@ -134,7 +134,18 @@ def audit(repo, base, manifest):
     results, violations = [], 0
     for p in sorted(paths):
         entry = {"path": p, "state": paths[p]}
-        if p in service_classes:
+        if p == zmlib.local_test_pom_path(manifest):
+            staged = git(repo, "diff", "--cached", "--name-only", "--", p)
+            allowed = paths[p] == "uncommitted" and not staged.strip() and zmlib.local_test_pom_change(
+                file_at(repo, "HEAD", p), worktree(repo, p))
+            problems = [] if allowed else ["local test POM must be unstaged and only add the test-scoped starter"]
+            entry.update(tier="allow" if allowed else "ask", rule="local_test_pom", problems=problems)
+        elif zmlib.local_test_source(p, manifest):
+            staged = git(repo, "diff", "--cached", "--name-only", "--", p)
+            allowed = paths[p] == "uncommitted" and not staged.strip() and not zmlib.is_secret_path(p)
+            problems = [] if allowed else ["local-only tests must stay unstaged and uncommitted"]
+            entry.update(tier="allow" if allowed else "ask", rule="local_test_source", problems=problems)
+        elif p in service_classes:
             v = method_check(file_at(repo, base, p), worktree(repo, p), service_classes[p])
             entry.update(tier="allow" if not v else "ask", rule="service_class", problems=v)
         elif ctrl and p == ctrl and ctrl_switch:
@@ -154,6 +165,16 @@ def _event(**fields):
         zmlib.append_event(**dict({"actor": "script", "tool": TOOL, "decision": "n/a"}, **fields))
     except Exception as exc:
         print("warning: could not append event: %s" % exc, file=sys.stderr)
+
+
+def audit_base(repo, manifest, cfg):
+    branch = (git(repo, "branch", "--show-current", check=False) or "").strip()
+    parent, separator, _ = branch.partition("--")
+    if separator and branch.startswith(("modernization/", "feature/")):
+        merge_base = git(repo, "merge-base", "HEAD", f"refs/remotes/origin/{parent}", check=False)
+        if merge_base:
+            return merge_base.strip()
+    return (manifest or {}).get("base_sha") or cfg.get("base_ref") or "origin/production-baseline"
 
 
 def main(argv=None):
@@ -186,7 +207,7 @@ def main(argv=None):
         except Exception as exc:
             print("cannot read manifest for %s/%s: %s" % (endpoint[0], endpoint[1], exc), file=sys.stderr)
             return zmlib.EXIT_USAGE
-    base = args.base or (manifest or {}).get("base_sha") or cfg.get("base_ref") or "origin/production-baseline"
+    base = args.base or audit_base(repo, manifest, cfg)
     try:
         rep = audit(repo, base, manifest)
     except GitError as exc:

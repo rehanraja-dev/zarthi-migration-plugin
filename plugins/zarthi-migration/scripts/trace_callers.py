@@ -330,6 +330,28 @@ class Tracer:
                 nodes.append(n)
         return nodes
 
+    def external_graphql_nodes(self, field):
+        extensions = ("py", "js", "jsx", "mjs", "cjs", "ts", "tsx", "html", "vue")
+        specs = [f":(glob)**/*.{ext}" for ext in extensions]
+        delimiters = ('"' * 3, "'" * 3, chr(96))
+        blocks = re.compile(r"(?P<quote>" + "|".join(re.escape(d) for d in delimiters) +
+                            r")(?P<document>.*?)(?P=quote)", re.S)
+        nodes = []
+        for path, _, _ in self.repo.grep(field, specs, fixed=True, word=True, files_only=True):
+            source = self.repo.text(path)
+            for block in blocks.finditer(source):
+                doc = block["document"]
+                if not re.search(r"\b(?:query|mutation|subscription)\b[^{}]*\{", doc) or field not in root_fields(doc):
+                    continue
+                match = re.search(r"\b" + re.escape(field) + r"\b", doc)
+                line = line_of(source, block.start("document") + match.start())
+                owner = service_of(path) or "/".join(path.split("/")[:2])
+                nodes.append({"service": owner, "file": path, "line": line, "method_line": line,
+                              "kind": "external-graphql", "confidence": "heuristic", "method": None,
+                              "class": os.path.basename(path), "mechanism": "postgraphile-raw",
+                              **self.function_tag([field])})
+        return nodes
+
     # ---- routes and cross-service links
     def route_of(self, method_name):
         """Generated interface: (http_method, path, constant, interface_file) for a controller method."""
@@ -440,6 +462,8 @@ class Tracer:
             for c in callers:
                 rec(c, trail, depth + 1)
 
+        if start["kind"] == "external-graphql":
+            return [self.finish([start], "direct-graphql-client", "inline GraphQL operation in a non-Java client")]
         rec(start, [], 0)
         return paths
 
@@ -499,6 +523,7 @@ def resolve(tracer, args):
         if field:
             seeds += [n for n in tracer.raw_gql_nodes(field) if not any(
                 s["file"] == n["file"] and s["method"] == n["method"] for s in seeds)]
+            seeds += tracer.external_graphql_nodes(field)
     elif args.method:
         svc, _, cm = args.method.rpartition(":")
         cls, _, meth = cm.partition("#")
@@ -526,7 +551,7 @@ def resolve(tracer, args):
         meta.update(endpoint=args.endpoint)
     unique, seen = [], set()
     for s in seeds:
-        k = (s["file"], s["method"], s.get("mechanism"))
+        k = (s["file"], s["method"] or s["line"], s.get("mechanism"))
         if k not in seen:
             seen.add(k)
             unique.append(s)
@@ -580,7 +605,7 @@ def summarize(paths, meta, notes):
             "shared_documents": {d: len(s) for d, s in doc_sites.items() if len(s) > 1},
             "services": services, "multi_service": len(services) > 1, "notes": notes,
             "missing_evidence": ([] if paths else [
-                "no Java reference to the function, GraphQL field or documents was found; it may already be "
+                "no Java or supported inline GraphQL reference was found; it may already be "
                 "reimplemented in Java/CRUD (confirm in the ledger or git history), or be called only "
                 "from other SQL functions, triggers or views (check db_objects.py function/triggers), from the "
                 "frontend through PostGraphile directly, or by a dynamic name"])}

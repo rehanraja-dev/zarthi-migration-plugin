@@ -1,6 +1,6 @@
 {
   "name": "zarthi-migration",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Ledger-driven, approval-gated migration of Zarthi database-service (JPA) endpoints to PostGraphile V5, with hooks that enforce scope, secrets and approval rules.",
   "author": {
     "name": "Zarthi modernization"

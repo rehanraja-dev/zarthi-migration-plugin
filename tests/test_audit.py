@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures" / "scripts")
 import zmstub  # noqa: E402
 
 audit_diff, inventory = zmstub.load("audit_diff", "inventory")
+import zmlib as real_zmlib  # noqa: E402
 
 SVC = "backend/services/demo/src/main/java/com/demo/service/DemoService.java"
 CTRL = "backend/services/demo/src/main/java/com/demo/api/DemoV1ApiController.java"
@@ -68,6 +69,8 @@ class AuditTest(unittest.TestCase):
         self.stub = zmstub.use(zmstub.make_stub(cfg={"app_repo": str(self.repo), "base_ref": "origin/production-baseline"},
                                                 active=("demo", "post-demo-list-v0-0-1"),
                                                 manifest=self.manifest), audit_diff)
+        for name in ("local_test_pom_path", "local_test_pom_change", "local_test_source", "is_secret_path"):
+            setattr(self.stub, name, getattr(real_zmlib, name))
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -113,6 +116,26 @@ class AuditTest(unittest.TestCase):
         self.assertIn("added line contains 'throw new'", probs)
         self.assertEqual(rep["README.md"]["rule"], "outside endpoint manifest")
         self.assertEqual(self.stub.events[-1]["decision"], "deny")
+
+    def test_local_only_pom_and_tests_do_not_mask_staged_or_other_pom_changes(self):
+        pom = self.repo / "backend/services/demo/pom.xml"
+        pom.write_text("<project><dependencies/></project>")
+        zmstub.git(self.repo, "add", str(pom))
+        zmstub.git(self.repo, "commit", "-qm", "pom baseline")
+        self.manifest["base_sha"] = zmstub.git(self.repo, "rev-parse", "HEAD").strip()
+        self.manifest.update(local_test_pom=True, local_test_sources=True)
+        dependency = ("<dependency><groupId>org.springframework.boot</groupId>"
+                      "<artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>")
+        pom.write_text("<project><dependencies>" + dependency + "</dependencies></project>")
+        tests = self.repo / "backend/services/demo/src/test/Test.java"
+        tests.parent.mkdir(parents=True)
+        tests.write_text("class Test {}")
+        self.assertEqual(self.run_main()[0], 0)
+        zmstub.git(self.repo, "add", str(tests))
+        self.assertEqual(self.run_main()[0], 1)
+        zmstub.git(self.repo, "reset", "HEAD", "--", str(tests))
+        pom.write_text(pom.read_text().replace("test</scope>", "compile</scope>"))
+        self.assertEqual(self.run_main()[0], 1)
 
     def test_committed_changes_and_removed_public_method(self):
         self.edit(SVC, '    public String other(Long id) {\n        return "other";\n    }\n', "")

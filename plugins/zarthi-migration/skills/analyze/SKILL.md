@@ -90,6 +90,9 @@ Write the smallest scope that covers the plan to `drafts/.../scope.json`:
   documents may call and the only ones a live dev test may execute.
 - Never list contract, shared-client, infra or SQL paths.
 
+For local-only verification, include `local_test_pom: true` for the standard test starter
+and `local_test_sources: true` for scratch tests in the service's test directory.
+
 Run `ledger.py propose-scope --json-file <drafts>/scope.json`. Show the user: verdict, scope,
 proposed deviations, ASSUMPTIONs, then the printed grant text `approve <id>`. Stop.
 
@@ -107,13 +110,16 @@ proposed deviations, ASSUMPTIONs, then the printed grant text `approve <id>`. St
    nested functions, triggers: `parity-write-tables` from the `db_objects` evidence), normalization
    rules and a reversible cleanup plan (`ledger.py parity-*`, `set-cleanup`). The user prepares the
    fixture records; never create them yourself.
-2. Ask the user to run the service on the **base commit** (local against dev, recommended), then per
-   scenario: `endpoint_parity.py plan --role baseline ... --code-ref <base_sha> --json` → show the plan →
-   wait for `approve <id>` → `endpoint_parity.py capture ...` (main session). Remind the user to
-   apply the printed cleanup.
+2. Prepare the local service built from the base commit. Use the approved package/launcher
+   workflow if needed. Preflight fixture recovery before the baseline. Plan all baseline calls
+   with `endpoint_parity.py plan --role baseline ... --code-ref <base_sha> --json`, then show
+   them together using `ledger.py approval-plan`. After approval, capture from the main
+   session. If access prevents verification and the lead explicitly waives it, record the
+   waiver with `ledger.py parity-waiver` and retain the unverified status.
 3. Write paths with no REST entry in scope: ask the user to approve a deviation starting
    `endpoint parity not applicable: <entry kind, why>`; without it the unit cannot proceed.
-The guard denies app-code edits and `mapped` is refused until every scenario has a baseline.
+Production edits and `mapped` require a baseline per scenario or a recorded waiver for the
+scope. Approved local-only test setup can happen earlier.
 `keep-function` on paths that already call the function needs no baseline (nothing changes).
 
 ## 7. After the grant

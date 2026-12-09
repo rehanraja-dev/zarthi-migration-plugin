@@ -81,18 +81,22 @@ tools, approvals and refusals. In short:
    `--execute` from the main session (never a subagent). Refusal → set the suggested side state
    (`blocked:cleanup-not-defined`, `blocked:approval-required`) or stay at unit-only.
 
-## Endpoint parity (write units with a REST path in scope — mandatory)
+## Endpoint parity for REST writes
 Read `${CLAUDE_PLUGIN_ROOT}/references/endpoint-parity.md`. For every scenario: confirm the
 migrated fixture set is prepared (equivalent to the baseline set) and the service was built from
 the current working tree. Pass the branch HEAD as the code ref,
 then `endpoint_parity.py plan --role migrated --fixture-set <B> --target <t> --code-ref <HEAD> --json` →
-show the plan → wait for `approve <id>` → `endpoint_parity.py capture ...` (main session only) →
+show all migrated plans together via `ledger.py approval-plan` → wait for approval →
+`endpoint_parity.py capture ...` (main session only) →
 `endpoint_parity.py compare --scenario <S>`. A difference is a finding: record the cause, fix within
 scope, prepare a new fixture set (never replay a used one), capture and compare again. Remind the
 user to apply the printed cleanup plans. Unit tests and live GraphQL mutation tests do not
 replace this comparison.
 
 ## Advance
+- If the lead explicitly waives live parity, record `ledger.py parity-waiver` and report
+  `validated:parity-waived` after static checks, unit tests and clean audit. State what remains
+  unverified. For mixed units, complete the read replay.
 - Query endpoint with a VERIFIED `replay` entry and all layers green: `ledger.py set-phase validated`.
 - Query endpoint, no live replay approved: `set-phase validated:unit-only --reason "replay not approved"`.
 - Mutation/mixed with a REST path in scope: `set-phase validated:endpoint-parity` (static +

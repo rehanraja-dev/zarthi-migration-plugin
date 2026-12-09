@@ -21,7 +21,8 @@ Fill `${CLAUDE_PLUGIN_ROOT}/references/templates/final-report.md` into `drafts/.
 - Parity table: one row per behaviour id in the sheet, with the evidence level used.
 - Open items, mandatory:
   - every evidence entry with level `ASSUMPTION`;
-  - every deviation with status `proposed` (and rejected ones that still affect behaviour);
+  - every deviation with status `proposed` and rejected deviations that still affect behavior;
+  - any endpoint parity waiver, its decision reference and the missing verification;
   - the `validated:unit-only` reason, if that was the phase;
   - side effects without completed cleanup;
   - reviewer findings still open.
@@ -57,7 +58,9 @@ attribution: no `Co-Authored-By`, "Generated with", "Claude", "Anthropic" or
 2. `git_safe.sh push` (never `--force`; consumes the approval).
 
 ## 7. Pull request
-Target is the task branch, not development or production. Give the user the body path and:
+Confirm the task branch with `git_safe.sh pr-base-check`. If the user requests an early
+review while validation is open, use a draft PR with the blocker described and keep the ledger
+at its actual phase. Target the task branch. Give the user the body path and:
 `gh pr create --base <task-branch> --head <branch> --title "<title>" --body-file <drafts>/pr-body.md`
 Run it only if the user asks you to (the guard will ask too).
 

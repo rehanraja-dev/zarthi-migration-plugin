@@ -42,6 +42,7 @@ RAW = {"__schema": {"queryType": {"name": "Query"}, "mutationType": {"name": "Mu
                                                          [("inRecordId", NN(SC("BigInt")))])]},
     {"kind": "OBJECT", "name": "Mutation", "fields": [
         field("updateActionable", OBJ("UpdateActionablePayload"), [("input", NN(INP("UpdateActionableInput")))]),
+        field("deleteMultipleRequestsToData", SC("Boolean"), [("keys", NN(T("LIST", of=NN(SC("JSON")))))]),
         field("appFnCloseActionable", OBJ("AppFnCloseActionablePayload"),
               [("input", NN(INP("AppFnCloseActionableInput")))]),
         field("runRequestsAclRefresh", OBJ("RunRequestsAclRefreshPayload"),
@@ -117,6 +118,12 @@ class CheckMutationTest(unittest.TestCase):
         r = self.run_check(self.VALID, REQ_DTO, RESP_DTO)
         self.assertEqual(r["errors"], [], r)
         self.assertEqual(r["mutation"]["root_fields"], ["updateActionable"])
+
+    def test_scalar_result_requires_no_selection_set(self):
+        doc = "mutation Remove($keys: [JSON!]!) { deleteMultipleRequestsToData(keys: $keys) }"
+        self.assertEqual(self.run_check(doc)["errors"], [])
+        bad = doc.replace("keys: $keys)", "keys: $keys) { id }")
+        self.assertTrue(any("scalar or enum" in e for e in self.run_check(bad)["errors"]))
 
     def test_malformed_mutation(self):
         r = self.run_check("mutation Broken($input: UpdateActionableInput!) { updateActionable(input: $input) { ")

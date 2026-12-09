@@ -11,14 +11,16 @@ verbatim and stop until they answer. Scope proposals use `ledger.py propose-scop
 which creates a pending `scope` approval.
 
 ## Grant (user only)
-1. In chat, send `approve <id>` or `deny <id>`. To handle multiple requests, put each command
-   on its own line. Inline backticks are optional. Keep the message limited to approval commands.
-   The `UserPromptSubmit` hook records each decision. A message containing prose or conflicting
-   commands for one ID leaves the approvals pending.
+1. Run `ledger.py approval-plan <id> <id> ...` for the actions already planned for the same
+   phase and share the exact plans where applicable. The user can reply `approve <id> <id>`
+   or put commands on separate lines. A stand-alone `Approval <id>`, optional commas and inline
+   backticks are accepted. Keep the message to approval commands so discussion or quotes cannot
+   grant anything. Each approval keeps its existing scope and use limit.
 2. In the user's own terminal: `python3 <plugin>/scripts/approve.py grant <id>` (also `list`,
    `deny`, `revoke`). The Bash guard always denies `approve.py` when Claude runs it.
 
-Expiry: `approval_ttl_minutes` (default 240). Scripts re-check approvals and consume single-use ones.
+Expiry follows `approval_ttl_minutes` (default 240). The ledger reuses an active read grant for
+the same endpoint, environment and session. Scripts consume single-use grants separately.
 
 ## Classes
 | class | covers | reuse |
@@ -33,10 +35,12 @@ Expiry: `approval_ttl_minutes` (default 240). Scripts re-check approvals and con
 | `push` | one `git_safe.sh push` | single use |
 | `net_build` | `run_tests.sh --online` (public Maven artifacts) | until expiry |
 | `write_test` | one direct GraphQL mutation with a recorded cleanup plan | single use |
+| `local_service` | One loopback launch of an exact service JAR, port and local or dev profile | single use |
 | `endpoint_write` | one legacy or migrated HTTP call bound to the displayed plan, target, fixture set, code ref, snapshots and cleanup | single use |
 
 Edit classes bind to `action_hash` = sha256 of `file_path + "\0" + old + "\0" + new` (Write: of the
-full new content). A changed edit needs a new approval.
+full new content). A changed protected edit needs a new approval. A scope can include a
+local-only test starter and test sources, which then need only the scope approval.
 
 Run `endpoint_parity.py plan ... --json` and show the sanitized plan before asking the user for
 `endpoint_write`. Capture also requires `db_read` for the database environment in that plan.
@@ -49,7 +53,9 @@ Run `endpoint_parity.py plan ... --json` and show the sanitized plan before aski
 ## Always blocked (no approval exists)
 - Edits/writes into the ledger dir, the plugin root, `.claude/settings*`, secret paths.
 - Reading `application*.yml|yaml|properties`, `.env*`, `*.pem`, `~/.pgpass` (use `config_get.py`).
-- `psql`, `curl`, `wget`, `ssh`, `docker`, `kubectl`, direct `mvn`, `java -jar`, `spring-boot:run`.
+- Use `sql_readonly.py` for catalog reads, `endpoint_parity.py` for captures, and
+  `run_tests.sh` / `run_service.py` for approved service builds and launches. The shell guard
+  blocks direct database, network and deployment commands.
 - `git push|reset|checkout|commit|add|stash|...` directly (use `git_safe.sh`); `rm`, `sed`, `cp`, ...
 - Compound shell commands (`;`, `&&`, `|`, `>`, `$(`, backticks, `&`, newlines).
 - Mutations or subscriptions through `gql_replay.py`.

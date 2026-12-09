@@ -172,6 +172,19 @@ class TraceCallers(unittest.TestCase):
     def entries(self, res):
         return sorted((p["entry"]["kind"], p["mechanism"]) for p in res["paths"] if not p["possibly_dead"])
 
+    def test_detects_inline_python_and_typescript_graphql_callers(self):
+        clients = (("ai/push_bot/workload.py", '"' * 3), ("frontend/src/workload.ts", chr(96)))
+        for rel, delimiter in clients:
+            p = os.path.join(self.repo, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write("QUERY = " + delimiter + "query Affinity { appWorkAllocationWorkloadAffinity { result } }" + delimiter)
+        rc, result = self.trace("--function", "app_work_allocation_workload_affinity")
+        self.assertEqual(rc, 0)
+        self.assertEqual(result["status"], "function-backed")
+        self.assertEqual(len(result["paths"]), 2)
+        self.assertTrue(all(path["entry"]["kind"] == "direct-graphql-client" for path in result["paths"]))
+
     def test_same_named_legacy_method_is_not_a_caller_and_is_possibly_dead(self):
         # the controller calls requestStepGraphqlService.closeStep, not requestStepService.closeStep
         rc, res = self.trace("--function", "app_close_step")

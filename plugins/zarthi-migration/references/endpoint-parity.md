@@ -5,6 +5,11 @@ after its **real legacy HTTP response** was captured, and validated only when th
 endpoint** returns the same response and the same database side effects. Unit tests and direct
 GraphQL mutation tests (`gql_mutation_test.py`) are supporting evidence; they never substitute.
 
+A fixture is the set of starting records for one scenario. A revoke-access test, for example,
+needs a request, the links to revoke and sometimes an existing actionable step. The legacy
+request can delete links or advance the step. Prepare a second set with the same starting
+conditions, or arrange for an authorized operator to put the first set back.
+
 ## When it applies (`zmlib.parity_status`)
 | status | when | effect |
 |---|---|---|
@@ -33,8 +38,15 @@ ledger.py set-cleanup --file <cleanup.sql> --reversible yes
   `{{config.dev_user_uuid}}` only. Every id in the body must be a value of the fixture set.
   Secrets never go in the template: an auth token comes from the env var named in
   `endpoint_parity.auth.env_var` at call time and is redacted in evidence.
-- **Fixture sets**: separate, equivalent records per capture (A for the baseline, B for the migrated
-  run); numeric ids or UUIDs. A set is used once.
+- **Fixture sets** use numeric IDs or UUIDs. Keep the writable records separate and name
+  their fixture keys with `--write-key KEY`; read-only lookup IDs can be shared. When several
+  migrated sets exist, pass `--paired-set NAME` when planning and capturing the baseline.
+- **Recovery**: if writable records are shared, run `endpoint_parity.py recovery-check` using
+  the existing dev read grant to see the configured login's table grants and active RLS. Confirm
+  the exact cleanup with someone who can restore the rows, then record their confirmation
+  with `ledger.py parity-recovery --scenario S --owner NAME --source REF`. This records what
+  the operator confirmed. The check itself uses only the catalog and cannot confirm effective
+  write access through RLS or predict trigger behavior.
 - **Snapshot SQL**: one read-only `SELECT` (UNION ALL allowed) returning `zmig_table`, `zmig_id` and
   the row (a `zmig_row` json column or plain columns), with `{{fixture.KEY}}` placeholders. It must
   name every table written by the function, its nested functions and triggers (`write_tables`).
@@ -44,11 +56,17 @@ ledger.py set-cleanup --file <cleanup.sql> --reversible yes
            {"table": "actionables", "column": "created_at", "kind": "timestamp"}]}`.
   Kinds: `generated-id` (consistent one-to-one mapping, shared with inserted-row pairing),
   `fixture-id` (baseline fixture value ↔ migrated fixture value), `timestamp` (same format). There is
-  no `ignore`: excluding a field is a deviation. Every applied normalization is listed in the report.
+  no `ignore`: excluding a field is a deviation. For a JSON column, add a path relative to
+  that column, for example `{"table":"users","column":"in_ref_master_request_id","path":"$.Select[*]","kind":"fixture-id"}`.
+  This maps only the selected positions. The comparison still reports changes to list membership,
+  length, order and other fields. Every applied normalization is listed in the report.
 
 ## Capture (approval `endpoint_write`, single use, main session only)
 1. `endpoint_parity.py plan --scenario B9 --role baseline --fixture-set B9-A --target local --code-ref <base_sha> --json`
-   → show the plan, the user types `approve <id>`.
+   → show the sanitized plan. Group the phase's planned IDs with `ledger.py approval-plan`.
+   A read-only `endpoint_parity.py preflight` takes the same scenario/role arguments and uses
+   the existing dev read grant. Capture repeats the check. For a separate pair the preflight
+   checks both starting snapshots before the legacy request can run.
 2. `endpoint_parity.py capture ...same args...` (needs `db_read` for the snapshots).
    Pre-snapshot → (migrated role: pre-state must equal the baseline's under the fixture mapping,
    else refused) → approval consumed and fixture set marked used → **one** HTTP call (no retry, no
@@ -56,9 +74,12 @@ ledger.py set-cleanup --file <cleanup.sql> --reversible yes
    request, status, headers, full body, raw-body sha256, env, target, code ref, pre/post state,
    changes, declared effects) + ledger entry (`endpoint-baseline` for a captured baseline) + side
    effect. **Cleanup is printed, never executed**: the user applies it.
-- **Where it runs** (recommended): the service runs locally (started by the user, config the
-  plugin never reads) against the dev database: the baseline with the base commit checked out
-  (`--code-ref` must be the unit `base_sha`), and the migrated run built from the current working
+- **Where it runs**: use a local service with the configured dev database. When no local
+  URL is configured, the plugin can read the service's declared server port. It checks the
+  loopback port before a capture. Use `run_tests.sh <svc> --package` and `run_service.py plan`
+  to prepare an approved local launch, then use `run_service.py start` with the same arguments.
+  Start the baseline build from the unit's base commit (`--code-ref` = `base_sha`) and build
+  the migrated version from the current working
   tree (`--code-ref` = HEAD). The migrated plan includes a content fingerprint of uncommitted
   in-scope files. Rebuild and capture again if you change those files before validation.
   Confirm the target is running the stated build before approving.
@@ -80,3 +101,11 @@ column, deletes), all under the explicit rules; declared effects present in both
 - `validated:endpoint-parity` needs `static`, `unit-tests`, `endpoint-parity` VERIFIED and a passing
   comparison for every scenario (+ `replay` for a mixed unit's read part); `validated:unit-only` and
   `validated:dev-mutation` are refused while parity is required.
+
+## When the lead waives live parity
+
+Record the lead's explicit decision with `ledger.py parity-waiver --lead NAME --source REF
+--reason REASON` and approve the exact scope request. The recorded waiver can unblock
+implementation without a baseline. After static checks, unit tests and a clean audit, use
+`validated:parity-waived` and report live parity as unverified. Mixed units still need read
+replay. Keep the scenarios and cleanup status in the PR, including any live writes already made.

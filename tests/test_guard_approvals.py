@@ -64,6 +64,15 @@ class Approvals(GuardEnv):
         self.assertEqual(zmlib.list_approvals("granted", self.cfg), [])
         self.assertEqual([entry["id"] for entry in zmlib.list_approvals("pending", self.cfg)], [pend["id"]])
 
+    def test_plan_approval_accepts_several_ids_on_one_line(self):
+        self.manifest()
+        first = zmlib.create_pending("db_read", env="dev", cfg=self.cfg)
+        second = zmlib.create_pending("endpoint_write", env="local", action_hash="abc", cfg=self.cfg)
+        self.prompt(f"Approval {first['id']}, {second['id']}")
+        self.assertTrue(zmlib.find_approval("db_read", env="dev", cfg=self.cfg))
+        self.assertTrue(zmlib.find_approval("endpoint_write", env="local", action_hash="abc", cfg=self.cfg))
+        self.assertFalse(zmlib.find_approval("endpoint_write", env="local", action_hash="def", cfg=self.cfg))
+
     def test_single_use_class_and_consumption(self):
         self.manifest()
         pend = zmlib.create_pending("push", cfg=self.cfg)

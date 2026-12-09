@@ -16,6 +16,8 @@ EP = "POST /module/objective/meeting-listing/v0.0.1"
 
 
 class Ledger(GuardEnv):
+    with_git = True
+
     def run_l(self, *argv):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -65,6 +67,9 @@ class Ledger(GuardEnv):
             self.assertEqual(self.run_l("set-phase", "implemented")[0], 75)
         self.run_l("add-evidence", "--claim", "audit clean", "--level", "VERIFIED", "--source", "audit_diff --endpoint",
                    "--kind", "check")
+        fake = self.tmpfile("failed_audit.py", "print('one violation'); raise SystemExit(1)\n")
+        with mock.patch.object(ledger, "AUDIT_SCRIPT", fake):
+            self.assertEqual(self.run_l("set-phase", "implemented")[0], 1)
         self.assertEqual(self.run_l("set-phase", "implemented")[0], 0)
         self.assertEqual(self.run_l("set-phase", "validated")[0], 1)
         self.run_l("add-evidence", "--claim", "replay", "--level", "ASSUMPTION", "--kind", "replay")
@@ -82,6 +87,43 @@ class Ledger(GuardEnv):
         self.assertEqual(self.run_l("set-phase", "rejected", "--reason", "x")[0], 1)  # done is terminal
         self.assertEqual([h["to"] for h in self.man()["history"]],
                          ["planned", "traced", "mapped", "implemented", "validated", "reviewed", "pr", "done"])
+
+    def test_lead_waiver_has_distinct_phase_and_requires_current_scope(self):
+        self.init()
+        m = self.man()
+        m.update(phase="traced", classification={"operation": "mutation"})
+        zmlib.write_manifest("objectives", self.slug, m, self.cfg)
+        self.assertEqual(self.run_l("set-phase", "mapped")[0], 1)
+        args = ("parity-waiver", "--lead", "team lead", "--source", "PR 3291 review",
+                "--reason", "dev fixture access unavailable")
+        self.assertEqual(self.run_l(*args)[0], 77)
+        approval, = zmlib.list_approvals("pending", self.cfg)
+        self.grant_pending(approval["id"])
+        self.assertEqual(self.run_l(*args)[0], 0)
+        self.assertEqual(self.run_l("set-phase", "mapped")[0], 0)
+        self.assertEqual(self.run_l("set-phase", "implemented")[0], 0)
+        self.assertEqual(self.run_l("set-phase", "validated:parity-waived")[0], 1)
+        for kind in ("static", "unit-tests"):
+            self.run_l("add-evidence", "--claim", kind, "--level", "VERIFIED", "--kind", kind)
+        self.assertEqual(self.run_l("set-phase", "validated:endpoint-parity")[0], 1)
+        self.assertEqual(self.run_l("set-phase", "validated:parity-waived")[0], 0)
+        self.assertIn("validation parity-waived", self.run_l("status")[1])
+        m = self.man()
+        m["allow_paths"].append("different.java")
+        zmlib.write_manifest("objectives", self.slug, m, self.cfg)
+        self.assertIsNone(zmlib.parity_waiver(self.man()))
+        self.assertIn("no longer applies", self.run_l("set-phase", "reviewed")[1])
+
+    def test_approval_plan_reuses_read_grant_and_names_pending_operations(self):
+        self.init()
+        read = self.run_l("request-approval", "db_read", "--env", "dev")
+        self.assertEqual(read[0], 0)
+        first, = zmlib.list_approvals("pending", self.cfg)
+        second = zmlib.create_pending("scope", action_hash="scope-hash", summary="review scope", cfg=self.cfg)
+        self.assertIn(f"approve {first['id']} {second['id']}", self.run_l("approval-plan", first["id"], second["id"])[1])
+        self.grant_pending(first["id"])
+        self.assertIn("already granted", self.run_l("request-approval", "db_read", "--env", "dev")[1])
+        self.assertEqual(self.run_l("approval-plan", first["id"], second["id"])[0], 2)
 
     def _at_implemented_with_replay(self):
         self.init()

@@ -6,8 +6,8 @@ description: Implement an approved Zarthi endpoint migration at phase mapped. Do
 # implement
 
 Precondition: phase `mapped`, scope applied (`ledger.py status --json` shows the allowlist); write
-units with a REST path in scope also need a captured legacy endpoint baseline for every scenario
-(analyze 6c; the guard denies app-code edits without it). Script
+units with a REST path in scope need either a captured legacy endpoint baseline for each
+scenario or a recorded lead waiver. Script
 form and drafts dir as in `migrate`. Work only inside the allowlist. A guard "ask" for a path
 outside it means: stop, propose a scope change (`ledger.py propose-scope`), wait for the grant.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run one service's unit tests without reaching dev.
-#   run_tests.sh <service> [-Dtest=Pattern] [--online]
+#   run_tests.sh <service> [-Dtest=Pattern | --package] [--online]
 # --online needs a granted `net_build` approval. Exit 76 when an offline build misses a dependency.
 set -u
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -9,10 +9,11 @@ MVN="${ZMIG_MVN:-mvn}"
 
 case "${1:-}" in -h|--help|"") sed -n '2,4p' "$0"; [ -n "${1:-}" ] && exit 0 || exit 2 ;; esac
 svc="$1"; shift
-online=0; dtest=""
+online=0; dtest=""; package=0
 for a in "$@"; do
   case "$a" in
     --online) online=1 ;;
+    --package) package=1 ;;
     -Dtest=*) dtest="$a" ;;
     *) echo "run_tests: unknown argument $a" >&2; exit 2 ;;
   esac
@@ -29,8 +30,13 @@ nested="$(grep -rl '@Nested' "$REPO/backend/services/$svc/src/test" 2>/dev/null 
 out="$(mktemp "${TMPDIR:-/tmp}/zmig-tests.XXXXXX")"
 off="-o"; [ $online -eq 1 ] && off=""
 cd "$REPO/backend" || exit 75
-POSTGRAPHILE_API_URL=http://127.0.0.1:9 "$MVN" -q $off -pl "services/$svc" -am test \
-  -Dsurefire.failIfNoSpecifiedTests=false ${dtest:+"$dtest"} >"$out" 2>&1
+if [ $package -eq 1 ]; then
+  POSTGRAPHILE_API_URL=http://127.0.0.1:9 "$MVN" -q $off -pl "services/$svc" -am package \
+    -Dmaven.test.skip=true >"$out" 2>&1
+else
+  POSTGRAPHILE_API_URL=http://127.0.0.1:9 "$MVN" -q $off -pl "services/$svc" -am test \
+    -Dsurefire.failIfNoSpecifiedTests=false ${dtest:+"$dtest"} >"$out" 2>&1
+fi
 rc=$?
 ZM event run_tests "rc=$rc" "online=$online" >/dev/null 2>&1
 
@@ -40,6 +46,9 @@ if [ $rc -ne 0 ] && grep -Eq 'offline mode|has not been downloaded from it befor
   rm -f "$out"; exit 76
 fi
 grep -E 'Tests run:|BUILD (SUCCESS|FAILURE)' "$out" | tail -5
+if [ $rc -eq 0 ] && [ $package -eq 1 ]; then
+  echo "package built: backend/services/$svc/target"
+fi
 if [ $rc -ne 0 ]; then
   awk '/<<< (FAILURE|ERROR)!|\[ERROR\]/{p=1} p{print; n++} n>=40{exit}' "$out"
 fi

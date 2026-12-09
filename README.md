@@ -1,6 +1,6 @@
 # Zarthi Migration Plugin for Claude Code
 
-**Version 0.7.0** · Claude Code plugin · Python standard library only
+**Version 0.8.0** · Claude Code plugin · Python standard library only
 
 A guarded, step-by-step workflow for moving Zarthi backend endpoints off `database-service`
 (JPA, called over HTTP through `GenericWebClientService`) and onto **PostGraphile V5** `.graphql`
@@ -349,7 +349,8 @@ Only `ledger.py set-phase` moves an endpoint, and it checks a gate each time.
 |---|---|
 | `planned` | — |
 | `traced` | behaviour sheet attached; non-endpoint units also need an invocation map |
-| `mapped` | feasibility recorded, scope approved and applied; function units need your strategy decision, a live invocation path and a path scope. REST write scenarios need verified legacy HTTP baselines |
+| `mapped` | feasibility and scope complete. Function units need a strategy, invocation map and explicit path scope. REST writes need legacy baselines or a recorded waiver |
+| `validated:parity-waived` | lead decision recorded, clean audit, static checks and unit tests. Mixed units also need read replay. Live parity remains unverified |
 | `implemented` | `audit_diff` clean (no file outside the scope) |
 | `validated` | query units: a passing live replay **and** unit tests (or an approved `tests waived` deviation) |
 | `validated:endpoint-parity` | REST writes: static checks, unit tests and a passing endpoint comparison for every scenario on the current commit. Mixed units also need read replay |
@@ -368,7 +369,8 @@ phase: `hold:decision` (needs your call), `blocked:db` (environment down), `bloc
 
 Claude can **request** an approval; only **you** can grant it. Each request prints an id.
 
-- **In chat:** send `approve <id>` or `deny <id>`, with one command per line and no other text.
+- **In chat:** review a group with `ledger.py approval-plan <id> <id>`. Send `approve <id> <id>`
+  or one approval command per line. Existing grants for dev reads are reused.
 - **In your own terminal:** `python3 <plugin>/scripts/approve.py grant <id>` (also `list`, `deny`,
   `revoke`). Use a real terminal window (VS Code's terminal or Terminal.app), not Claude's `!`
   shell. It asks you to **retype the id** and records nothing until you do.
@@ -439,7 +441,9 @@ build · `77` approval missing.
 | `sql_readonly.py` | One `SELECT` in a read-only transaction, function allowlist, JSON rows with real NULLs | `db_read` |
 | `audit_diff.py` | Every changed file vs the scope and the protected tiers | — |
 | `config_get.py` | Config values; `application.yaml` keys with secrets redacted | — |
-| `run_tests.sh` | `mvn test` for one service, offline, with PostGraphile pointed at a dead address | `net_build` for `--online` |
+| `run_tests.sh` | Offline service tests, or build the service JAR with `--package` | `net_build` for `--online` |
+| `run_service.py` | Plan or run a packaged active service on loopback | Exact `local_service` grant for launch |
+| `git_safe.sh pr-base-check` | Fetch the task parent and verify it is an ancestor of the personal branch | Read-only fetch |
 | `git_safe.sh` | `branch-check`, `commit` (scope files only, no attribution), `push` | `push` |
 | `approve.py` | **You only**: grant, deny, revoke, list | — |
 

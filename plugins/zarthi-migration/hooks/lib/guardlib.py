@@ -520,14 +520,23 @@ def classify_bash(raw, inp, cfg):
                 return Verdict("allow", "approval_write_test",
                                f"{name} --execute: approval {a['id']} (write_test); the script verifies the exact plan",
                                {"approval": a["id"]})
+            if name == "run_service.py":
+                sub = sargs[0] if sargs else ""
+                if sub == "plan":
+                    return Verdict("allow", "plugin_script", "inspect the local packaged service and request approval")
+                if sub == "start" and not (inp.get("agent_type") or inp.get("agent_id")):
+                    approved = zmlib.find_approval("local_service", env="dev", session_id=inp.get("session_id"), cfg=cfg)
+                    if approved:
+                        return Verdict("allow", "approval_local_service", "service launcher verifies the approved JAR and port")
+                return Verdict("deny", "local_service", "plan the service launch, get approval, then start from the main session")
             if name == PARITY_SCRIPT:
                 sub = sargs[0] if sargs else ""
                 if sub in ("plan", "compare"):
                     return Verdict("allow", "plugin_script", f"{name} {sub} (no network, no database)")
-                if sub == "verify-reset":
-                    return gated("db_read", _opt_value(sargs, "--db-env") or "dev", inp, cfg, f"{name} verify-reset")
+                if sub in ("preflight", "verify-reset", "recovery-check"):
+                    return gated("db_read", _opt_value(sargs, "--db-env") or "dev", inp, cfg, f"{name} {sub}")
                 if sub != "capture":
-                    return Verdict("deny", "parity_usage", f"{name} subcommands: plan | capture | compare | verify-reset")
+                    return Verdict("deny", "parity_usage", f"{name} subcommands: plan | preflight | recovery-check | capture | compare | verify-reset")
                 if inp.get("agent_type") or inp.get("agent_id"):
                     return Verdict("deny", "parity_subagent", "a write endpoint call runs only from the main session, "
                                                               "never from a subagent (parity-runner stays read-only)")
@@ -559,11 +568,11 @@ def classify_bash(raw, inp, cfg):
         return Verdict("allow", "plugin_script", "run_tests.sh (offline)")
     if sh_name == "git_safe.sh":
         sub = sargs[0] if sargs else ""
-        if sub in ("commit", "status", "branch-check"):
+        if sub in ("commit", "status", "branch-check", "pr-base-check"):
             return Verdict("allow", "plugin_script", f"git_safe.sh {sub}")
         if sub == "push":
             return gated("push", None, inp, cfg, "git_safe.sh push")
-        return Verdict("deny", "git_safe_usage", "git_safe.sh subcommands: commit|status|branch-check|push")
+        return Verdict("deny", "git_safe_usage", "git_safe.sh subcommands: commit|status|branch-check|pr-base-check|push")
 
     if prog in DENY_PROGS or prog in ("mvnw",):
         return Verdict("deny", f"deny_{prog}", f"{prog} denied: {DENY_PROGS.get(prog, 'denied')}")

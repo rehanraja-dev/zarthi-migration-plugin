@@ -30,6 +30,7 @@ import re
 import secrets as _secrets
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 EXIT_OK = 0
@@ -41,7 +42,7 @@ EXIT_APPROVAL = 77
 EXIT_BLOCKED = 78   # a safety precondition is not met (live mutation tests)
 
 APPROVAL_CLASSES = ("scope", "db_read", "net_read", "net_build", "contract_edit", "infra_edit",
-                    "shared_client_edit", "db_object_edit", "push", "write_test", "endpoint_write")
+                    "shared_client_edit", "db_object_edit", "push", "write_test", "endpoint_write", "local_service")
 REUSABLE_CLASSES = ("db_read", "net_read", "net_build")   # until expiry; all others single use
 
 DEFAULTS = {
@@ -1005,8 +1006,53 @@ def emit(text, as_json=False, data=None):
         print(text)
 
 
+def local_test_pom_path(manifest):
+    service = (manifest or {}).get("service", "")
+    if (manifest or {}).get("local_test_pom") and re.fullmatch(r"[a-z0-9-]+", service):
+        return f"backend/services/{service}/pom.xml"
+    return None
+
+
+def local_test_pom_change(before, after):
+    """Allow only adding the standard Spring Boot test dependency in the service POM."""
+    if not before or not after:
+        return False
+    try:
+        baseline, candidate = ET.fromstring(before), ET.fromstring(after)
+    except ET.ParseError:
+        return False
+    namespace = candidate.tag.split("}")[0] + "}" if candidate.tag.startswith("{") else ""
+    artifact_path = f"{namespace}dependencies/{namespace}dependency/{namespace}artifactId"
+    if any((entry.text or "").strip() == "spring-boot-starter-test" for entry in baseline.findall(artifact_path)):
+        return False
+
+    def normalized(element):
+        return (element.tag, element.attrib, (element.text or "").strip(),
+                [(normalized(child), (child.tail or "").strip()) for child in element])
+
+    dependencies = candidate.find(namespace + "dependencies")
+    if dependencies is None or not len(dependencies):
+        return False
+    expected = {"groupId": "org.springframework.boot", "artifactId": "spring-boot-starter-test", "scope": "test"}
+    for dependency in dependencies.findall(namespace + "dependency"):
+        fields = {node.tag.removeprefix(namespace): (node.text or "").strip() for node in dependency}
+        if (not dependency.attrib and len(dependency) == len(expected) and fields == expected
+                and all(not child.attrib and not len(child) for child in dependency)):
+            dependencies.remove(dependency)
+            if not len(dependencies) and baseline.find(namespace + "dependencies") is None and not dependencies.attrib:
+                candidate.remove(dependencies)
+            return normalized(baseline) == normalized(candidate)
+    return False
+
+
+def local_test_source(rel, manifest):
+    service = (manifest or {}).get("service", "")
+    return bool((manifest or {}).get("local_test_sources") and re.fullmatch(r"[a-z0-9-]+", service)
+                and rel.startswith(f"backend/services/{service}/src/test/"))
+
+
 def manifest_allows_commit(rel, manifest) -> bool:
-    if not manifest:
+    if not manifest or rel == local_test_pom_path(manifest) or local_test_source(rel, manifest):
         return False
     if rel in (manifest.get("allow_paths") or []):
         return True
@@ -1149,13 +1195,25 @@ def parity_missing(manifest, code_ref=None, worktree=None):
     return missing
 
 
+def parity_waiver_scope(manifest):
+    scope = {key: manifest.get(key) for key in ("unit", "base_sha", "classification", "paths_in_scope", "strategy",
+                                                "allow_paths", "allow_globs", "service_classes",
+                                                "controller_switch", "mutation_fields")}
+    return hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
+
+
+def parity_waiver(manifest):
+    waiver = manifest.get("parity_waiver") or {}
+    return waiver if waiver.get("approval") and waiver.get("scope") == parity_waiver_scope(manifest) else None
+
+
 def implementation_blocker(manifest):
     """Why app code may not be edited yet for this unit (None = no parity blocker)."""
     st = parity_status(manifest)
     if st == "not-applicable-unapproved":
         return ("write unit without a REST path in scope: endpoint parity cannot be captured; the user must "
                 "approve a deviation starting 'endpoint parity not applicable: <entry kind, why>'")
-    if st == "required":
+    if st == "required" and not parity_waiver(manifest):
         missing = baseline_missing(manifest)
         if missing:
             return ("legacy endpoint baseline missing for scenario(s) %s: capture it with endpoint_parity.py "

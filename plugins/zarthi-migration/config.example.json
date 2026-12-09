@@ -93,9 +93,7 @@
   },
   "endpoint_parity": {
     "enabled": false,
-    "targets": {
-      "local": "http://localhost:8080"
-    },
+    "targets": {},
     "allowed_hosts": [
       "localhost",
       "127.0.0.1"

@@ -88,7 +88,7 @@ class EndpointParity(GuardEnv):
         self.run_l("classify", "--operation", "mutation", "--write-kind", "single-step",
                    "--mechanism", "function-mutation")
         self.put(base_sha=BASE)
-        self.db = {}            # fixture id -> list of row sets returned in order
+        self.db = {"201": [pre(201)]}            # fixture id -> list of row sets returned in order
         p1 = mock.patch.object(ep.introspect, "env_headers", return_value=({}, None))
         p2 = mock.patch.object(ep.sql_readonly, "run_query", side_effect=self.fake_query)
         p3 = mock.patch.object(ep, "git_head", return_value=HEAD)
@@ -235,7 +235,7 @@ class EndpointParity(GuardEnv):
         self.grant_db()
         self.db["101"] = [pre(101), pre(101)]
         Stub.responses.append((200, body(5001)))
-        with mock.patch.object(ep.sql_readonly, "run_query", side_effect=[(pre(101), False), (pre(101), True)]):
+        with mock.patch.object(ep.sql_readonly, "run_query", side_effect=[(pre(101), False), (pre(201), False), (pre(101), True)]):
             rc, result = self.plan_grant_capture()
         self.assertEqual(rc, 1, result)
         self.assertEqual(len(Stub.calls), 1)
@@ -269,6 +269,55 @@ class EndpointParity(GuardEnv):
                 rc, result = self.run_ep("capture", *args)
         self.assertEqual(rc, 77, result)
         self.assertEqual(len(Stub.calls), 1)
+
+    def test_preflight_checks_both_fixtures_before_first_write(self):
+        self.declare()
+        self.grant_db()
+        self.db["101"] = [pre(101)]
+        self.db["201"] = [[{"zmig_table": "requests", "zmig_id": 201, "status": "CLOSED"}]]
+        rc, result = self.run_ep("preflight", *self.args())
+        self.assertEqual(rc, 78, result)
+        self.assertEqual(Stub.calls, [])
+        self.assertIn("not equivalent", result["reason"])
+        self.assertFalse(self.man()["endpoint_parity"]["fixture_sets"]["B9-A"]["consumed"])
+
+    def test_same_fixture_requires_a_confirmed_restore_owner_before_approval(self):
+        self.declare()
+        self.assertEqual(self.run_l("parity-fixture-set", "--name", "B9-B", "--scenario", "B9", "--role", "migrated",
+                                   "--fixture", "requestId=101", "--marker", "reused")[0], 0)
+        self.assertEqual(self.run_ep("plan", *self.args())[0], 78)
+        self.assertEqual(self.run_l("parity-recovery", "--scenario", "B9", "--owner", "Dev DBA",
+                                   "--source", "TASK-291#fixture-restore")[0], 0)
+        rc, plan = self.run_ep("plan", *self.args())
+        self.assertEqual(rc, 0, plan)
+        self.assertEqual(plan["recovery"]["mode"], "restore")
+        self.assertEqual(plan["recovery"]["restore"]["owner"], "Dev DBA")
+        self.assertEqual(Stub.calls, [])
+
+    def test_nested_access_list_normalizes_only_selected_paths(self):
+        cmp_ = ep.Comparer({"db": [{"table": "users", "column": "acl", "path": "$.Select[*]", "kind": "fixture-id"}]},
+                           {"100": "200"})
+        ep.compare_changes(cmp_, [{"table": "users", "id": "4", "change": "update", "column": "acl",
+                                   "from": {"Select": [100, 44], "Update": [100]}, "to": {"Select": [44], "Update": [100]}}],
+                           [{"table": "users", "id": "4", "change": "update", "column": "acl",
+                             "from": {"Select": [200, 44], "Update": [100]}, "to": {"Select": [44], "Update": [200]}}])
+        self.assertEqual(len(cmp_.diffs), 1)
+        self.assertIn("Update", cmp_.diffs[0]["where"])
+        self.assertTrue(any(row["baseline"] == 100 and row["migrated"] == 200 for row in cmp_.applied))
+
+    def test_recovery_check_uses_read_approval_and_valid_catalog_query(self):
+        self.declare()
+        self.assertEqual(self.run_ep("recovery-check")[0], 77)
+        self.grant_db()
+        def grants(db, query, key, max_rows):
+            ep.sql_readonly.validate_sql(query)
+            self.assertIsNone(key)
+            return [{"relation": "public.actionables", "can_delete": False, "rls_active": True}], False
+        with mock.patch.object(ep.sql_readonly, "run_query", side_effect=grants):
+            rc, result = self.run_ep("recovery-check")
+        self.assertEqual(rc, 0, result)
+        self.assertFalse(result["configured_login"][0]["can_delete"])
+        self.assertEqual(Stub.calls, [])
 
     def test_capture_without_approval_makes_no_call(self):
         self.declare()

@@ -65,6 +65,27 @@ class GitSafe(GuardEnv):
         r = self.sh(GS, "push")
         self.assertEqual(r.returncode, 77)
 
+    def test_push_refuses_outdated_task_parent(self):
+        self.manifest()
+        parent = "modernization/task-245/usage"
+        branch = parent + "--rehan"
+        self.git("checkout", "-qb", parent)
+        self.git("checkout", "-qb", branch)
+        remote = os.path.join(self.tmp, "remote.git")
+        self.git("init", "--bare", remote)
+        self.git("remote", "add", "origin", remote)
+        self.git("push", "origin", parent)
+        self.assertEqual(self.sh(GS, "pr-base-check").returncode, 0)
+        self.git("checkout", "-q", parent)
+        self.git("commit", "--allow-empty", "-qm", "parent moved")
+        self.git("push", "origin", parent)
+        self.git("checkout", "-q", branch)
+        self.grant("push")
+        run = self.sh(GS, "push")
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("current origin/", run.stderr)
+        self.assertIsNotNone(zmlib.find_approval("push", cfg=self.cfg))
+
     def fake_mvn(self, body):
         p = os.path.join(self.tmp, "fake-mvn")
         with open(p, "w") as f:

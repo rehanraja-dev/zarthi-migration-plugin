@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib
 import guardlib  # noqa: E402
 from guardlib import zmlib  # noqa: E402
 
-PROMPT_RE = re.compile(r"^\s*/?(?:zarthi-migration:)?(approve|deny)\s+([a-f0-9]{6,12})\s*$", re.IGNORECASE)
+PROMPT_RE = re.compile(r"^\s*/?(?:zarthi-migration:)?(approve|approval|deny)\s+([a-f0-9]{6,12}(?:[ \t,]+[a-f0-9]{6,12})*)\s*$", re.IGNORECASE)
 
 
 def context(text):
@@ -26,10 +26,12 @@ def parse_commands(prompt):
         match = PROMPT_RE.fullmatch(command)
         if not match:
             return {}
-        verb, aid = (item.lower() for item in match.groups())
-        if aid in commands and commands[aid] != verb:
-            return {}
-        commands[aid] = verb
+        verb, ids = (item.lower() for item in match.groups())
+        verb = "approve" if verb == "approval" else verb
+        for aid in re.split(r"[ \t,]+", ids):
+            if aid in commands and commands[aid] != verb:
+                return {}
+            commands[aid] = verb
     return commands
 
 
@@ -58,7 +60,12 @@ def main(inp):
     cfg = guardlib.load_cfg()
     if not cfg:
         return None
-    results = [resolve_command(aid, verb, inp, cfg) for aid, verb in commands.items()]
+    results = []
+    for aid, verb in commands.items():
+        try:
+            results.append(resolve_command(aid, verb, inp, cfg))
+        except (zmlib.ApprovalMissing, OSError):
+            results.append(f"approval {aid}: could not record this decision. Check ledger status and retry this ID.")
     message = "\n".join(result for result in results if result)
     return context(message) if message else None
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.0 (migration workflow and validation)
+
+- Group concrete approvals by phase and reuse valid dev read grants. Record a lead-approved
+  live parity waiver separately from passed parity.
+- Check service readiness and equivalent starting fixtures before the first HTTP capture.
+  Review dev table privileges and RLS for restore planning, and record an authorized restore
+  owner when reusing writable data.
+- Audit the current working diff and support approved local-only tests and test dependencies.
+  Package and start a local service with a grant for its exact executable.
+- Compare nested fixture IDs, recognize scalar mutation results and trace inline GraphQL
+  callers in supported non-Java sources.
+- Check the remote task parent before pushing a migration branch.
+
 ## 0.7.0 — 2026-12-08 (closed:no-change)
 
 - New terminal state `closed:no-change` for a keep-function unit whose every in-scope path already

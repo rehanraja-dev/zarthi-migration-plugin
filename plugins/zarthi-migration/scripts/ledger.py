@@ -16,13 +16,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import zmlib  # noqa: E402
 
 PHASES = ["planned", "traced", "mapped", "implemented", "validated", "reviewed", "pr", "done"]
-VALIDATED = ("validated", "validated:unit-only", "validated:dev-mutation", "validated:endpoint-parity")
+VALIDATED = ("validated", "validated:unit-only", "validated:dev-mutation", "validated:endpoint-parity",
+             "validated:parity-waived")
 SIDE = ("hold:decision", "blocked:db", "blocked:approval-required", "blocked:cleanup-not-defined",
         "failed", "rejected", "superseded")
 CLOSED = "closed:no-change"   # v0.7.0: keep-function unit whose in-scope paths already call the function
 CLOSED_LABEL = "PostgreSQL-backed (approved exception)"
 TERMINAL = ("rejected", "superseded", "done", CLOSED)
-SCOPE_KEYS = ("allow_paths", "allow_globs", "service_classes", "controller_switch", "mutation_fields")
+SCOPE_KEYS = ("allow_paths", "allow_globs", "service_classes", "controller_switch", "mutation_fields",
+              "local_test_pom", "local_test_sources")
 PATH_SCOPE_KEYS = ("allow_paths", "allow_globs", "service_classes")
 EVIDENCE_KINDS = ["replay", "unit-tests", "review", "check", "trace", "static", "dev-mutation",
                   "endpoint-baseline", "endpoint-parity", "exception", "no-change"]
@@ -37,13 +39,14 @@ NEXT_STEP = {
     "planned": "trace legacy behaviour (analyze skill), write behavior-sheet.md, then set-phase traced",
     "traced": "map to the live schema (introspect.py), propose scope, then set-phase mapped",
     "mapped": "implement within the manifest scope, then set-phase implemented (runs audit_diff.py)",
-    "implemented": "validate: check_variables, unit tests, replay (approval net_read), then set-phase validated",
+    "implemented": "run static checks and unit tests, then record the replay, endpoint parity, or approved waiver",
     "validated": "run the migration-reviewer agent, add-evidence --kind review, then set-phase reviewed",
     "validated:unit-only": "run the migration-reviewer agent, add-evidence --kind review, then set-phase reviewed",
     "validated:dev-mutation": "run the migration-reviewer agent, add-evidence --kind review, then set-phase reviewed",
     "validated:endpoint-parity": "run the migration-reviewer agent, add-evidence --kind review, then set-phase reviewed",
-    "blocked:approval-required": "ask the user to approve the pending write_test (or keep unit-only validation)",
-    "blocked:cleanup-not-defined": "register a cleanup plan (set-cleanup) or keep unit-only validation",
+    "validated:parity-waived": "review the current diff and document the lead's waiver and outstanding live parity",
+    "blocked:approval-required": "summarize pending actions with approval-plan and request the missing grants",
+    "blocked:cleanup-not-defined": "prepare equivalent fixtures or confirm a restore owner and the current cleanup plan",
     "failed": "record the cause, fix within scope, then move back to implemented with --reason",
     "reviewed": "report-and-pr skill: final report, git_safe.sh commit, push (approval push), set-phase pr",
     "pr": "after merge: set-phase done",
@@ -191,6 +194,10 @@ def validation_level(man):
     base = has_evidence(man, "static", "VERIFIED") and has_evidence(man, "unit-tests", "VERIFIED")
     if base and has_evidence(man, "endpoint-parity", "VERIFIED") and not zmlib.parity_missing(man):
         return "endpoint-parity"
+    if base and zmlib.parity_waiver(man) and any(
+        entry.get("to") == "validated:parity-waived" for entry in man.get("history") or []
+    ):
+        return "parity-waived"
     if op != "query" and base and has_evidence(man, "dev-mutation", "VERIFIED"):
         return "dev-mutation"  # levels build on each other: live evidence alone is not a level
     if op == "query" and has_evidence(man, "replay", "VERIFIED"):
@@ -230,7 +237,8 @@ def summary(man):
             "operation": operation(man), "validation_level": validation_level(man),
             "endpoint_parity": {"status": zmlib.parity_status(man), "scenarios": zmlib.parity_scenarios(man),
                                 "baseline_missing": zmlib.baseline_missing(man) if zmlib.parity_status(man) == "required" else [],
-                                "parity_missing": zmlib.parity_missing(man) if zmlib.parity_status(man) == "required" else []},
+                                "parity_missing": zmlib.parity_missing(man) if zmlib.parity_status(man) == "required" else [],
+                                "waiver": zmlib.parity_waiver(man)},
             "classified": bool(man.get("classification")),
             "style": man.get("style"), "allow_paths": len(man.get("allow_paths") or []),
             "allow_globs": len(man.get("allow_globs") or []),
@@ -259,12 +267,15 @@ def cmd_status(a, cfg):
         svc, slug, man = require_active(cfg)
         rows.append(summary(man))
     pending = zmlib.list_approvals("pending", cfg)
-    granted = [x for x in zmlib.list_approvals("granted", cfg) if zmlib.approval_valid(x)]
+    grants = zmlib.list_approvals("granted", cfg)
+    granted = [x for x in grants if zmlib.approval_valid(x)]
+    expired = [x for x in grants if not zmlib.approval_valid(x)]
     if a.json:
-        return {"endpoints": rows, "pending": pending, "granted": granted}
+        return {"endpoints": rows, "pending": pending, "granted": granted, "expired": expired}
     out = []
     for r in rows:
         u, inv = r["unit"], r["invocation"]
+        waiver = r["endpoint_parity"].get("waiver")
         out.append(f"{r['service']}/{zmlib.slugify(r['endpoint'] or '') if u['kind'] == 'endpoint' else ''}"
                    f"{'' if u['kind'] == 'endpoint' else u['id']}: phase {r['phase']}"
                    + (f" — {CLOSED_LABEL}, no Java reimplementation" if r["phase"] == CLOSED else "") + ", "
@@ -281,6 +292,8 @@ def cmd_status(a, cfg):
                       f"{','.join(inv['in_scope']) or '-'}"
                       + (f", function-backed {','.join(inv['function_backed'])}" if inv["function_backed"] else "")
                       + ")" if inv["overall_entry"] else ""))
+        if waiver:
+            out.append(f"  Live HTTP parity waiver recorded for {waiver['lead']} ({waiver['source']}): {waiver['reason']}")
     if a.all:
         cnt = {}
         for r in rows:
@@ -288,7 +301,8 @@ def cmd_status(a, cfg):
         out.append(f"completion: java-migrated {cnt.get('java-migrated', 0)} · {CLOSED_LABEL} "
                    f"{cnt.get('postgresql-backed-exception', 0)} (not Java-migrated) · rejected "
                    f"{cnt.get('rejected', 0)} · superseded {cnt.get('superseded', 0)} · open {cnt.get('open', 0)}")
-    out.append(f"approvals: {len(pending)} pending, {len(granted)} granted")
+    out.append(f"approvals: {len(pending)} pending, {len(granted)} granted"
+               + (f", {len(expired)} expired" if expired else ""))
     for x in pending[:10]:
         out.append(f"  pending {x['id']} {x['class']} {x.get('env') or ''} - {x.get('summary', '')}")
     return "\n".join(out)
@@ -302,19 +316,6 @@ def tests_waived(man):
     """True when the user approved a deviation that waives unit tests for this endpoint."""
     return any(x.get("status") == "approved" and str(x.get("summary", "")).lower().startswith("tests waived")
                for x in man.get("deviations") or [])
-
-
-def recorded_audit(man):
-    """A VERIFIED check/audit evidence entry citing audit_diff, recorded since the last phase change."""
-    hist = man.get("history") or []
-    since = zmlib.parse_iso(hist[-1].get("ts")) if hist else None
-    for e in man.get("evidence") or []:
-        if e.get("kind") in ("check", "audit") and e.get("level") == "VERIFIED" \
-                and "audit_diff" in str(e.get("source", "")) + str(e.get("claim", "")):
-            ts = zmlib.parse_iso(e.get("ts"))
-            if since is None or (ts is not None and ts >= since):
-                return True
-    return False
 
 
 def run_audit(cfg, svc, slug, man):
@@ -380,6 +381,15 @@ def check_transition(cfg, svc, slug, man, target, reason):
         raise Fail(f"{target} refused: this write unit has a REST path in scope, so post-migration endpoint parity "
                    "is required (validated:endpoint-parity); unit tests and direct GraphQL mutation tests do not "
                    "substitute for the endpoint comparison")
+    if target == "validated:parity-waived":
+        if pst != "required" or not zmlib.parity_waiver(man):
+            raise Fail("validated:parity-waived requires a recorded endpoint parity waiver for the current scope")
+        missing = [kind for kind in ("static", "unit-tests") if not has_evidence(man, kind, "VERIFIED")]
+        if op == "mixed" and not has_evidence(man, "replay", "VERIFIED"):
+            missing.append("replay (read part of a mixed endpoint)")
+        if missing:
+            raise Fail("validated:parity-waived requires " + ", ".join(missing))
+        run_audit(cfg, svc, slug, man)
     if target == "validated:endpoint-parity":
         if pst != "required":
             raise Fail(f"validated:endpoint-parity is for write units with a REST path in scope (status {pst})")
@@ -405,6 +415,12 @@ def check_transition(cfg, svc, slug, man, target, reason):
         if missing:
             raise Fail(f"{target} for a {op} endpoint requires VERIFIED evidence: {', '.join(missing)} "
                        "(unit tests cannot be waived for writes)")
+    if target in ("reviewed", "pr") and pst == "required":
+        if ref == "validated:parity-waived" or any(
+            h.get("to") == "validated:parity-waived" for h in man.get("history") or []
+        ):
+            if not zmlib.parity_waiver(man) and zmlib.parity_missing(man):
+                raise Fail("the endpoint parity waiver no longer applies to the current scope")
     if target == "validated" and not has_evidence(man, "unit-tests") and not tests_waived(man):
         # Pilot 1 (reviewer F5): skipping unit tests is the user's decision, not an ASSUMPTION.
         raise Fail("validated requires evidence kind unit-tests, or an approved deviation whose summary "
@@ -436,8 +452,7 @@ def check_transition(cfg, svc, slug, man, target, reason):
         blocker = zmlib.implementation_blocker(man)
         if blocker:
             raise Fail("implemented refused: " + blocker)
-        if not recorded_audit(man):
-            run_audit(cfg, svc, slug, man)
+        run_audit(cfg, svc, slug, man)
     elif target == "validated":
         if not has_evidence(man, "replay", "VERIFIED"):
             raise Fail("validated requires evidence kind replay with level VERIFIED")
@@ -571,12 +586,15 @@ def cmd_propose_scope(a, cfg):
         prop = json.load(open(a.json_file))
     except (OSError, ValueError) as e:
         raise Fail(f"cannot read proposal: {e}", zmlib.EXIT_USAGE)
-    unknown = [k for k in prop if k not in SCOPE_KEYS]
+    unknown = [k for k in prop if k not in SCOPE_KEYS] if isinstance(prop, dict) else []
     if unknown or not isinstance(prop, dict):
         raise Fail(f"proposal keys must be among {SCOPE_KEYS}; unknown {unknown}", zmlib.EXIT_USAGE)
     if not isinstance(prop.get("allow_paths", []), list) or not isinstance(prop.get("allow_globs", []), list) \
             or not isinstance(prop.get("service_classes", {}), dict):
         raise Fail("allow_paths/allow_globs must be lists, service_classes an object", zmlib.EXIT_USAGE)
+    for flag in ("local_test_pom", "local_test_sources"):
+        if flag in prop and not isinstance(prop[flag], bool):
+            raise Fail(f"{flag} must be true or false", zmlib.EXIT_USAGE)
     mf = prop.get("mutation_fields", [])
     if not isinstance(mf, list) or not all(isinstance(x, str) and x.isidentifier() for x in mf):
         raise Fail("mutation_fields must be a list of GraphQL root mutation field names", zmlib.EXIT_USAGE)
@@ -595,6 +613,10 @@ def cmd_propose_scope(a, cfg):
     for f, v in prop.get("service_classes", {}).items():
         lines.append(f"  class {f} methods={v.get('allowed_methods')} new={v.get('allow_new_methods')}")
     lines += [f"  mutation field {x}" for x in prop.get("mutation_fields", [])]
+    if prop.get("local_test_pom"):
+        lines.append(f"  local only: backend/services/{svc}/pom.xml may add the test-scoped Spring Boot test starter")
+    if prop.get("local_test_sources"):
+        lines.append(f"  local only: backend/services/{svc}/src/test/ may contain verification tests")
     lines.append(f"then: ledger.py apply-scope {p['id']}.  {approve_text(p['id'])}")
     return "\n".join(lines)
 
@@ -624,12 +646,57 @@ def cmd_apply_scope(a, cfg):
 def cmd_request_approval(a, cfg):
     if a.cls not in zmlib.APPROVAL_CLASSES:
         raise Fail(f"class must be one of {', '.join(zmlib.APPROVAL_CLASSES)}", zmlib.EXIT_USAGE)
-    if a.cls == "scope":
-        raise Fail("scope approvals come from propose-scope or set-deviation", zmlib.EXIT_USAGE)
+    if a.cls in ("scope", "local_service"):
+        raise Fail("use the scope or local service planning command for a concrete approval", zmlib.EXIT_USAGE)
+    if a.cls in zmlib.REUSABLE_CLASSES:
+        valid = zmlib.find_approval(a.cls, env=a.env, session_id=os.environ.get("ZMIG_SESSION_ID"), cfg=cfg)
+        if valid:
+            return f"approval {valid['id']} ({a.cls}) already granted until {valid['expires']}"
     p = zmlib.create_pending(a.cls, env=a.env, action_hash=a.action_hash, summary=a.summary or "", cfg=cfg,
                              session_id=os.environ.get("ZMIG_SESSION_ID"), dedupe=True)
     event(cfg, "request_approval", rule=a.cls, detail=f"id={p['id']}")
     return f"pending approval {p['id']} ({a.cls}{', env ' + a.env if a.env else ''}): {p['summary']}\n{approve_text(p['id'])}"
+
+
+def cmd_approval_plan(a, cfg):
+    svc, slug, _ = require_active(cfg)
+    key = f"{svc}/{slug}"
+    pending = {item["id"]: item for item in zmlib.list_approvals("pending", cfg) if item.get("endpoint") == key}
+    records = []
+    for aid in dict.fromkeys(x.lower() for x in a.ids):
+        if aid not in pending:
+            raise Fail(f"{aid} is not a pending approval for {key}", zmlib.EXIT_USAGE)
+        records.append(pending[aid])
+    lines = [f"Approval plan for {key}"]
+    for item in records:
+        scope = f" [{item['action_hash'][:12]}]" if item.get("action_hash") else ""
+        lines.append(f"  {item['id']} {item['class']} {item.get('env') or '-'}{scope} — {zmlib.scrub(item['summary'])}")
+    return "\n".join(lines + ["approve " + " ".join(item["id"] for item in records)])
+
+
+def cmd_parity_waiver(a, cfg):
+    svc, slug, man = require_active(cfg)
+    owner, source, reason = (value.strip() for value in (a.lead, a.source, a.reason))
+    if not all((owner, source, reason)):
+        raise Fail("parity-waiver needs the lead, decision reference and reason", zmlib.EXIT_USAGE)
+    if zmlib.parity_status(man) != "required" or man.get("phase") in TERMINAL:
+        raise Fail("parity-waiver needs an open unit with a REST write path", zmlib.EXIT_USAGE)
+    payload = {"lead": owner, "source": source, "reason": reason, "scope": zmlib.parity_waiver_scope(man)}
+    if all((zmlib.parity_waiver(man) or {}).get(key) == value for key, value in payload.items()):
+        return "endpoint parity waiver already recorded for this scope"
+    digest = proposal_hash({"endpoint": f"{svc}/{slug}", "parity_waiver": payload})
+    try:
+        grant = zmlib.require_approval("scope", action_hash=digest, consume=True, cfg=cfg)
+    except zmlib.ApprovalMissing:
+        rec = zmlib.create_pending("scope", action_hash=digest,
+                                  summary=f"waive live HTTP parity for {svc}/{slug}, lead {owner}: {reason}",
+                                  extra={"parity_waiver": payload}, dedupe=True, cfg=cfg)
+        raise Fail(f"review the recorded lead decision at {source}. {approve_text(rec['id'])}; rerun parity-waiver",
+                   zmlib.EXIT_APPROVAL)
+    man["parity_waiver"] = {**payload, "approval": grant["id"], "ts": zmlib.iso()}
+    save(cfg, svc, slug, man)
+    event(cfg, "parity_waiver", decision="allow", detail=f"approval={grant['id']}")
+    return "endpoint parity waived for this scope. Report live parity as unverified."
 
 
 def cmd_record_side_effect(a, cfg):
@@ -912,8 +979,11 @@ def cmd_parity_fixture_set(a, cfg):
         if not k or not v or not zmlib_safe_value(v):
             raise Fail(f"--fixture key=value with a numeric or UUID value (got {kv!r})", zmlib.EXIT_USAGE)
         values[k] = v
+    write_keys = sorted(set(a.write_key or []))
+    if any(key not in values for key in write_keys):
+        raise Fail("--write-key must name a registered fixture key", zmlib.EXIT_USAGE)
     ep["fixture_sets"][a.name] = {"scenario": a.scenario, "role": a.role, "fixtures": values,
-                                  "marker": a.marker, "consumed": False, "pre_state": None}
+                                  "write_keys": write_keys, "marker": a.marker, "consumed": False, "pre_state": None}
     save(cfg, svc, slug, man)
     event(cfg, "parity_fixture_set", detail=f"{a.name} {a.scenario} {a.role}")
     return f"fixture set {a.name} ({a.role}, scenario {a.scenario}): " + ", ".join(f"{k}={v}" for k, v in values.items())
@@ -922,6 +992,23 @@ def cmd_parity_fixture_set(a, cfg):
 def zmlib_safe_value(v):
     import re as _re
     return bool(_re.fullmatch(r"[0-9]{1,19}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", v))
+
+
+def cmd_parity_recovery(a, cfg):
+    svc, slug, man = require_active(cfg)
+    ep = _parity(man)
+    if a.scenario not in ep["scenarios"]:
+        raise Fail(f"unknown scenario {a.scenario}", zmlib.EXIT_USAGE)
+    cleanup = (man.get("mutation_test") or {}).get("cleanup") or {}
+    if not cleanup.get("reversible") or not a.owner.strip() or not a.source.strip():
+        raise Fail("register a reversible cleanup plan and name the owner who confirmed restore access",
+                   zmlib.EXIT_USAGE)
+    recovery = {"owner": a.owner.strip(), "source": a.source.strip(), "cleanup_sha": cleanup["sha256"]}
+    _parity_locked(cfg, svc, slug, man, f"recovery for {a.scenario}", json.dumps(recovery, sort_keys=True))
+    ep.setdefault("recovery", {})[a.scenario] = recovery
+    save(cfg, svc, slug, man)
+    event(cfg, "parity_recovery", detail=f"scenario={a.scenario}")
+    return f"recovery owner recorded for {a.scenario}: {recovery['owner']} ({recovery['source']})"
 
 
 def cmd_parity_snapshot(a, cfg):
@@ -968,6 +1055,8 @@ def cmd_parity_normalization(a, cfg):
     for r in rules.get("db") or []:
         if not r.get("table") or not r.get("column"):
             raise Fail(f"db rule {r} needs table and column", zmlib.EXIT_USAGE)
+        if "path" in r and (not isinstance(r["path"], str) or not r["path"].startswith("$")):
+            raise Fail("db normalization path must be relative to the column and start with $", zmlib.EXIT_USAGE)
     _parity_locked(cfg, svc, slug, man, "normalization rules", ref["sha256"])
     _parity(man)["normalization"] = ref
     save(cfg, svc, slug, man)
@@ -1314,6 +1403,12 @@ def build_parser():
     p.add_argument("--env")
     p.add_argument("--summary")
     p.add_argument("--action-hash")
+    p = sp.add_parser("approval-plan", help="review specific pending approvals together")
+    p.add_argument("ids", nargs="+")
+    p = sp.add_parser("parity-waiver", help="record a lead-approved exception to live endpoint parity")
+    p.add_argument("--lead", required=True)
+    p.add_argument("--source", required=True, help="link or reference to the lead's decision")
+    p.add_argument("--reason", required=True)
     p = sp.add_parser("record-side-effect")
     p.add_argument("--env", required=True)
     p.add_argument("--what", required=True)
@@ -1366,6 +1461,11 @@ def build_parser():
     p.add_argument("--role", required=True, choices=["baseline", "migrated"])
     p.add_argument("--fixture", action="append", required=True, help="KEY=value (numeric id or UUID)")
     p.add_argument("--marker", required=True, help="unique test-data marker")
+    p.add_argument("--write-key", action="append", help="fixture key whose row will be changed")
+    p = sp.add_parser("parity-recovery", help="record who can restore the shared fixture set")
+    p.add_argument("--scenario", required=True)
+    p.add_argument("--owner", required=True, help="authorized person who confirmed restore access")
+    p.add_argument("--source", required=True, help="reference to their confirmation")
     p = sp.add_parser("parity-snapshot", help="read-only snapshot SQL template (zmig_table, zmig_id, zmig_row)")
     p.add_argument("--file", required=True)
     p = sp.add_parser("parity-write-tables", help="tables written by the function, nested functions and triggers")
@@ -1382,7 +1482,7 @@ def build_parser():
     return ap
 
 
-COMMANDS = {"init": cmd_init, "activate": cmd_activate, "status": cmd_status, "set-phase": cmd_set_phase,
+COMMANDS = {"parity-recovery": cmd_parity_recovery, "approval-plan": cmd_approval_plan, "parity-waiver": cmd_parity_waiver, "init": cmd_init, "activate": cmd_activate, "status": cmd_status, "set-phase": cmd_set_phase,
             "add-evidence": cmd_add_evidence, "add-deviation": cmd_add_deviation,
             "set-deviation": cmd_set_deviation, "propose-scope": cmd_propose_scope,
             "apply-scope": cmd_apply_scope, "request-approval": cmd_request_approval,

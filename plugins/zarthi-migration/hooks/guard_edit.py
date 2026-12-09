@@ -30,6 +30,20 @@ def decide(inp):
     decision, reason = None, ""
     if tier == "outside":
         return None
+    if tier != "deny" and zmlib.local_test_source(rel, manifest):
+        guardlib.log(inp, cfg, event="guard_edit", tool=tool, decision="allow", rule="local_test_source", path=rel)
+        return guardlib.pretool_output("allow", f"{rel}: local-only test file covered by migration scope")
+    if rule == "infra_edit" and rel == zmlib.local_test_pom_path(manifest):
+        try:
+            with open(path, encoding="utf-8") as f:
+                before = f.read()
+            after = zmlib.apply_edit(before, tool, ti)
+        except (OSError, UnicodeDecodeError, zmlib.EditApplyError):
+            pass
+        else:
+            if zmlib.local_test_pom_change(before, after):
+                guardlib.log(inp, cfg, event="guard_edit", tool=tool, decision="allow", rule="local_test_pom", path=rel)
+                return guardlib.pretool_output("allow", f"{rel}: test-only dependency covered by migration scope")
     blocker = zmlib.implementation_blocker(manifest) if manifest else None
     if blocker and rule != "drafts_dir" and tier != "deny":
         # v0.6.0: a write unit's app code stays untouched until its legacy endpoint baseline exists

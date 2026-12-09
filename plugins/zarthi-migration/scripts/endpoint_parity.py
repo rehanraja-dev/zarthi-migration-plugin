@@ -38,6 +38,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import urllib.error
@@ -74,14 +75,23 @@ def _ep_cfg(cfg):
     return (cfg or {}).get("endpoint_parity") or {}
 
 
-def check_target(cfg, target):
+def check_target(cfg, target, service=None):
     """(base_url, host). Development targets only, explicitly allowlisted."""
     ep = _ep_cfg(cfg)
     if not ep.get("enabled"):
         raise Blocked("endpoint parity capture is disabled (config endpoint_parity.enabled=false, the default)")
     url = (ep.get("targets") or {}).get(target) or ""
+    if not url and target == "local" and service:
+        try:
+            path = zmlib.service_yaml_path(service, cfg)
+            port = zmlib.yaml_get(zmlib.parse_yaml(path.read_text()), "server.port")
+            port = int(port)
+        except (OSError, ValueError, TypeError, KeyError, zmlib.SecretUnavailable):
+            port = 0
+        if 1 <= port <= 65535:
+            url = f"http://127.0.0.1:{port}"
     if not url:
-        raise Blocked("target %r is not in endpoint_parity.targets %s" % (target, sorted(ep.get("targets") or {})))
+        raise Blocked("target %r is not in endpoint_parity.targets and no local service port was found" % target)
     if re.search(r"prod|stag", target, re.I) or re.search(r"prod|stag", url, re.I):
         raise Blocked("refused: target or URL looks like staging/production (%s); development only" % target)
     u = urlparse(url)
@@ -245,7 +255,15 @@ class Comparer:
 
     def __init__(self, rules, fixture_map):
         self.resp_rules = [(_rule_regex(r["path"]), r["kind"], r["path"]) for r in rules.get("response") or []]
-        self.db_rules = {(r["table"], r["column"]): r["kind"] for r in rules.get("db") or []}
+        self.db_rules = {}
+        self.db_paths = {}
+        for rule in rules.get("db") or []:
+            table, column = rule["table"], rule["column"]
+            if "path" in rule:
+                full_path = "$." + column + rule["path"][1:]
+                self.db_paths.setdefault(table, []).append((_rule_regex(full_path), rule["kind"]))
+            else:
+                self.db_rules[table, column] = rule["kind"]
         self.fixture_map = dict(fixture_map)          # baseline fixture value -> migrated fixture value
         self.id_map = dict(fixture_map)               # grows with generated ids
         self.rev = {v: k for k, v in self.id_map.items()}
@@ -284,7 +302,7 @@ class Comparer:
                 self.diff(where, b, m, "%s normalization: types differ" % kind)
                 return False
             if kind == "fixture-id":
-                if self.fixture_map.get(str(b)) != str(m):
+                if self.fixture_map.get(str(b), str(b)) != str(m):
                     self.diff(where, b, m, "fixture-id normalization: %s is not the mapped fixture of %s" % (m, b))
                     return False
             elif not self.map_id(b, m, where, "generated-id"):
@@ -329,15 +347,16 @@ class Comparer:
 
     def compare_row(self, table, b, m, where):
         def kind_of(path):
+            for pattern, kind in self.db_paths.get(table, ()):
+                if pattern.fullmatch(path):
+                    return kind
             col = path[2:].split(".")[0].split("[")[0] if path.startswith("$.") else None
             return self.db_rules.get((table, col))
+
+        diff_count, applied_count = len(self.diffs), len(self.applied)
         self.compare(b, m, "$", kind_of)
-        for d in self.diffs:
-            if d["where"].startswith("$"):
-                d["where"] = where + d["where"][1:]
-        for a in self.applied:
-            if a["where"].startswith("$"):
-                a["where"] = where + a["where"][1:]
+        for item in self.diffs[diff_count:] + self.applied[applied_count:]:
+            item["where"] = where + item["where"][1:]
 
 
 # ---------------------------------------------------------------- snapshots
@@ -420,14 +439,10 @@ def compare_changes(cmp_, bch, mch):
         if b["change"] == "insert":
             cmp_.compare_row(k[0], b["row"], m["row"], where)
         elif b["change"] == "update":
-            kind = cmp_.db_rules.get((k[0], k[3]))
             for field in ("from", "to"):
-                before, after = b.get(field, MISSING), m.get(field, MISSING)
-                location = "%s.%s.%s" % (where, k[3], field)
-                if kind and before is not MISSING and after is not MISSING:
-                    cmp_.apply(kind, before, after, location)
-                elif not strict_equal(before, after):
-                    cmp_.diff(location, before, after, "updated value differs")
+                left = {k[3]: b[field]} if field in b else {}
+                right = {k[3]: m[field]} if field in m else {}
+                cmp_.compare_row(k[0], left, right, f"{where} {field}")
 
 
 def compare_states(rules, fixture_map, pre_b, pre_m):
@@ -506,7 +521,7 @@ def prepare(args, cfg):
     if fs.get("consumed"):
         raise Blocked("fixture set %s was already used: a non-idempotent call is never replayed blindly; register a "
                       "new equivalent set or run verify-reset after resetting it yourself" % args.fixture_set)
-    base_url, host = check_target(cfg, args.target)
+    base_url, host = check_target(cfg, args.target, service)
     if args.db_env != "dev":
         raise Blocked("endpoint parity snapshots require the dev database environment")
     worktree = check_code_ref(man, args.role, args.code_ref, cfg)
@@ -533,6 +548,7 @@ def prepare(args, cfg):
         raise Blocked("request body references ids that are not in fixture set %s: %s" % (args.fixture_set,
                                                                                          ", ".join(unknown)))
     cl = cleanup_ref(man, service, slug)
+    recovery = baseline_recovery(ep, args, fs, cl) if args.role == "baseline" else None
     request = {"method": req["method"].upper(), "path": req["path"], "headers": req.get("headers") or {},
                "body": req.get("body")}
     db_hash = database_fingerprint(cfg, args.db_env)
@@ -543,7 +559,7 @@ def prepare(args, cfg):
         "target": args.target, "url": base_url + request["path"], "code_ref": args.code_ref, "request": request,
         "snapshot": hashlib.sha256(snapshot_sql.encode()).hexdigest(), "cleanup": cl["sha256"],
         "definition": definition, "db_env": args.db_env, "db_hash": db_hash, "auth": _ep_cfg(cfg).get("auth"),
-        "reset": fs.get("resets", 0), "marker": fs["marker"], "worktree": worktree,
+        "reset": fs.get("resets", 0), "marker": fs["marker"], "worktree": worktree, "recovery": recovery,
     }, sort_keys=True).encode()).hexdigest()
     plan = {"unit": "%s/%s" % (service, slug), "scenario": args.scenario, "expect": sc["expect"],
             "expected_status": expected_status, "role": args.role,
@@ -552,11 +568,37 @@ def prepare(args, cfg):
             "request": dict(request, headers=sanitize_headers(request["headers"], cfg)),
             "write_tables": ep.get("write_tables"), "cleanup": cl["file"], "normalization_sha": norm_sha,
             "definition": definition, "db_env": args.db_env, "worktree": worktree,
+            "build_ref_source": "declared by the operator", "recovery": recovery,
             "action_hash": h}
     return {"service": service, "slug": slug, "man": man, "ep": ep, "sc": sc, "fs": fs, "url": base_url,
             "request": request, "snapshot_sql": snapshot_sql, "norm": json.loads(norm_text), "norm_sha": norm_sha,
             "cleanup": cl, "hash": h, "plan": plan, "baseline": baseline,
             "definition": definition, "db_hash": db_hash}
+
+
+def baseline_recovery(ep, args, fs, cleanup):
+    pairs = {name: fixture for name, fixture in ep["fixture_sets"].items()
+             if fixture["scenario"] == args.scenario and fixture["role"] == "migrated" and not fixture.get("consumed")}
+    if args.paired_set:
+        pairs = {name: fixture for name, fixture in pairs.items() if name == args.paired_set}
+    if len(pairs) != 1:
+        raise Blocked("register one available migrated fixture set or choose it with --paired-set before the baseline")
+    name, pair = next(iter(pairs.items()))
+    values, after = fs["fixtures"], pair["fixtures"]
+    if values.keys() != after.keys():
+        raise Blocked("baseline and migrated fixture sets must use the same fixture keys")
+    # Shared lookup IDs are common. If a write key is declared, it must refer to a fresh record.
+    write_keys = set(fs.get("write_keys") or ()) | set(pair.get("write_keys") or ())
+    overlap = (values == after or any(values[key] == after[key] for key in write_keys))
+    plan = {"mode": "restore" if overlap else "separate", "paired_set": name, "paired_fixtures": after}
+    if overlap:
+        recovery = (ep.get("recovery") or {}).get(args.scenario)
+        if not recovery or recovery.get("cleanup_sha") != cleanup["sha256"]:
+            raise Blocked("the fixture sets share writable records. Use separate fixtures or record a restore owner "
+                          "and confirmation for the current cleanup plan with ledger.py parity-recovery",
+                          state="blocked:cleanup-not-defined")
+        plan["restore"] = recovery
+    return plan
 
 
 def database_fingerprint(cfg, env):
@@ -601,6 +643,76 @@ def run_snapshot(cfg, db_env, sql):
         raise Blocked("environment unavailable: %s" % introspect.scrub(exc, key), state="blocked:db", code=zmlib.EXIT_ENV)
 
 
+def recovery_permissions(cfg):
+    """Read catalog grants for the configured dev login without exercising any write."""
+    _, _, man = active_unit()
+    tables = (man.get("endpoint_parity") or {}).get("write_tables") or []
+    if not tables:
+        raise Blocked("declare the affected tables with ledger.py parity-write-tables")
+    try:
+        zmlib.require_approval("db_read", env="dev", cfg=cfg)
+    except zmlib.ApprovalMissing as exc:
+        raise Blocked(f"restore permissions check needs db_read: {exc}", code=zmlib.EXIT_APPROVAL) from exc
+    relations = []
+    for name in tables:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)?", name):
+            raise Blocked(f"invalid relation name: {name}", code=zmlib.EXIT_USAGE)
+        relations.append(name if "." in name else "public." + name)
+    source = ", ".join(f"('{relation}')" for relation in relations)
+    grants = ", ".join(f"pg_catalog.has_table_privilege(column1, '{verb}') AS can_{verb.lower()}"
+                       for verb in ("SELECT", "INSERT", "UPDATE", "DELETE"))
+    query = f"SELECT column1 AS relation, {grants}, pg_catalog.row_security_active(column1) AS rls_active FROM (VALUES {source}) AS restore_targets"
+    db = cfg["envs"]["dev"]["db"]
+    try:
+        rows, _ = sql_readonly.run_query(db, query, None, max_rows=len(relations))
+    except (sql_readonly.DbUnavailable, sql_readonly.QueryFailed) as exc:
+        raise Blocked("could not inspect dev restore permissions", code=zmlib.EXIT_ENV) from exc
+    return {"db_env": "dev", "configured_login": rows,
+            "note": "Table grants alone do not confirm row visibility or trigger behavior during a restore."}
+
+
+def check_service_ready(url):
+    target = urlparse(url)
+    if target.hostname not in ("localhost", "127.0.0.1", "::1"):
+        return "remote target configured"
+    port = target.port or (443 if target.scheme == "https" else 80)
+    try:
+        with socket.create_connection((target.hostname, port), timeout=3):
+            pass
+    except OSError as exc:
+        raise Blocked(f"local service is not listening at {target.hostname}:{port}", code=zmlib.EXIT_ENV) from exc
+    return "local service listening"
+
+
+def check_capture_inputs(ctx, args, cfg):
+    readiness = check_service_ready(ctx["url"])
+    try:
+        zmlib.require_approval("db_read", env=args.db_env)
+    except zmlib.ApprovalMissing as exc:
+        raise Blocked(f"snapshots need db_read: {exc}", state="blocked:approval-required",
+                      code=zmlib.EXIT_APPROVAL) from exc
+    pre = run_snapshot(cfg, args.db_env, ctx["snapshot_sql"])
+    recovery = ctx["plan"]["recovery"]
+    comparison = None
+    if args.role == "migrated":
+        baseline = load_evidence(ctx["service"], ctx["slug"], ctx["baseline"])
+        mapping = fixture_map(ctx["ep"], ctx["baseline"]["fixture_set"], args.fixture_set)
+        comparison = compare_states(ctx["norm"], mapping, baseline["pre_state"], pre)
+    elif recovery["mode"] == "separate":
+        pair = recovery["paired_set"]
+        sql = snapshot_rows_sql(ctx["service"], ctx["slug"], ctx["ep"], recovery["paired_fixtures"])
+        pair_rows = run_snapshot(cfg, args.db_env, sql)
+        mapping = fixture_map(ctx["ep"], args.fixture_set, pair)
+        comparison = compare_states(ctx["norm"], mapping, pre, pair_rows)
+    if comparison and comparison.diffs:
+        first = comparison.diffs[0]
+        raise Blocked(f"fixture sets are not equivalent before the call ({len(comparison.diffs)} differences, "
+                      f"first at {first['where']}: {first['why']})")
+    check = {"ready": True, "service": readiness, "recovery": recovery,
+             "equivalent": True if comparison else None, "normalizations": comparison.applied if comparison else []}
+    return pre, check
+
+
 def do_capture(ctx, args, cfg):
     service, slug, h = ctx["service"], ctx["slug"], ctx["hash"]
     try:
@@ -608,21 +720,7 @@ def do_capture(ctx, args, cfg):
     except zmlib.ApprovalMissing as exc:
         raise Blocked("no granted endpoint_write approval for this exact plan (%s); run plan and ask the user" % exc,
                       state="blocked:approval-required", code=zmlib.EXIT_APPROVAL)
-    try:
-        zmlib.require_approval("db_read", env=args.db_env)
-    except zmlib.ApprovalMissing as exc:
-        raise Blocked("snapshots need db_read: %s" % exc, state="blocked:approval-required", code=zmlib.EXIT_APPROVAL)
-    pre = run_snapshot(cfg, args.db_env, ctx["snapshot_sql"])
-    pre_check = None
-    if args.role == "migrated":
-        bl = load_evidence(service, slug, ctx["baseline"])
-        cmp_ = compare_states(ctx["norm"], fixture_map(ctx["ep"], ctx["baseline"]["fixture_set"], args.fixture_set),
-                              bl["pre_state"], pre)
-        pre_check = {"equivalent": not cmp_.diffs, "diffs": cmp_.diffs[:20], "normalizations": cmp_.applied}
-        if cmp_.diffs:
-            raise Blocked("fixture set %s is not equivalent to baseline set %s before the call (%d differences, first: "
-                          "%s); prepare an equivalent set" % (args.fixture_set, ctx["baseline"]["fixture_set"],
-                                                             len(cmp_.diffs), cmp_.diffs[0]))
+    pre, pre_check = check_capture_inputs(ctx, args, cfg)
     # point of no return: consume the single-use approval and mark the fixture set used BEFORE the call
     zmlib.require_approval("endpoint_write", env=args.target, action_hash=h, consume=True)
     man = zmlib.read_manifest(service, slug)
@@ -810,16 +908,19 @@ def do_verify_reset(args, cfg):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="endpoint_parity.py", description=__doc__.splitlines()[0])
     sp = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("plan", "capture"):
+    for name in ("plan", "preflight", "capture"):
         p = sp.add_parser(name)
         p.add_argument("--scenario", required=True)
         p.add_argument("--role", required=True, choices=["baseline", "migrated"])
         p.add_argument("--fixture-set", required=True)
+        p.add_argument("--paired-set", help="choose the planned migrated fixture set for a baseline")
         p.add_argument("--target", required=True)
         p.add_argument("--code-ref", required=True)
         p.add_argument("--db-env", default="dev")
         p.add_argument("--timeout-s", type=int, default=30)
         p.add_argument("--json", action="store_true")
+    p = sp.add_parser("recovery-check", help="inspect the dev login's table grants and active RLS")
+    p.add_argument("--json", action="store_true")
     p = sp.add_parser("compare")
     p.add_argument("--scenario", required=True)
     p.add_argument("--json", action="store_true")
@@ -834,13 +935,19 @@ def main(argv=None):
         print("config error: %s" % exc, file=sys.stderr)
         return zmlib.EXIT_USAGE
     try:
-        if args.cmd == "plan":
+        if args.cmd == "recovery-check":
+            out = recovery_permissions(cfg)
+            code, line = zmlib.EXIT_OK, json.dumps(out, indent=2)
+        elif args.cmd == "preflight":
+            _, out = check_capture_inputs(prepare(args, cfg), args, cfg)
+            code, line = zmlib.EXIT_OK, "preflight passed: " + out["service"]
+        elif args.cmd == "plan":
             ctx = prepare(args, cfg)
             p = ctx["plan"]
             summary = ("ENDPOINT %s %s on %s (%s), %s scenario %s, fixture set %s, cleanup %s"
                        % (p["method"], p["request"]["path"], args.target, p["host"], args.role, args.scenario,
                           args.fixture_set, ctx["cleanup"]["sha256"][:10]))[:160]
-            pend = zmlib.create_pending("endpoint_write", env=args.target, action_hash=ctx["hash"], summary=summary)
+            pend = zmlib.create_pending("endpoint_write", env=args.target, action_hash=ctx["hash"], summary=summary, dedupe=True)
             p["approval_id"] = pend["id"]
             zmlib.append_event(actor="script", tool=TOOL, event="endpoint_plan", decision="n/a",
                                endpoint=p["unit"], detail="approval=%s hash=%s" % (pend["id"], ctx["hash"][:12]))
