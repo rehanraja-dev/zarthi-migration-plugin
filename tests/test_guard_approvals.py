@@ -163,6 +163,12 @@ class SessionAndStop(GuardEnv):
         out = self.run_hook("stop_audit.py", {"session_id": "s1", "cwd": self.repo, "stop_hook_active": False})
         self.assertIn("Rogue.java (outside_manifest)", out["systemMessage"])
         self.assertNotIn("decision", out)
+        for phase in ("validated", "validated:unit-only", "validated:dev-mutation", "validated:endpoint-parity",
+                      "validated:parity-waived", "reviewed", "pr", "done"):
+            self.manifest(phase=phase)
+            out = self.run_hook("stop_audit.py", {"session_id": "s1", "cwd": self.repo})
+            self.assertIn("Rogue.java", (out or {}).get("systemMessage", ""), phase)
+        self.manifest(phase="implemented")
         src = self.read(SVC_CLASS)
         with open(self.p(SVC_CLASS), "w") as f:
             f.write(src.replace("return new UsageResponse();", "return null;"))

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.1 (code checks on the diff)
+
+- `audit_diff.py` fails on GraphQL documents and `dto/graphql` classes left without a live caller:
+  new ones nobody uses, and old ones whose last caller the change removed. Keeping one needs an approved deviation `unused file approved: <path>`.
+- `audit_diff.py` warns about `get()` without a presence check, `BusinessException` without an error
+  code, and reads of `*_universal` views. The reviewer resolves each warning.
+- Fix: the end-of-turn audit now runs in every `validated` phase. It skipped `endpoint-parity`,
+  `dev-mutation` and `parity-waived`.
+- Example config: added `orders` and `cds`. Existing configs need the same entries added by hand.
+
 ## 0.8.0 (migration workflow and validation)
 
 - Group concrete approvals by phase and reuse valid dev read grants. Record a lead-approved

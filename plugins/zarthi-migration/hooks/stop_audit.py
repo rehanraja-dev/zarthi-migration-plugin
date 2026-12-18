@@ -8,7 +8,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib
 import guardlib  # noqa: E402
 from guardlib import zmlib  # noqa: E402
 
-AUDIT_PHASES = ("implemented", "validated", "validated:unit-only", "reviewed", "pr", "done")
+AUDIT_PHASES = ("implemented", "reviewed", "pr", "done")  # plus every validated* phase
+
+
+def audited(phase):
+    return phase in AUDIT_PHASES or str(phase).split(":", 1)[0] == "validated"
 
 
 def git(repo, *args):
@@ -60,7 +64,7 @@ def main(inp):
     if not cfg or not guardlib.is_active(cfg, inp.get("cwd") or os.getcwd()):
         return None
     manifest = zmlib.active_manifest(cfg)
-    if not manifest or manifest.get("phase") not in AUDIT_PHASES:
+    if not manifest or not audited(manifest.get("phase")):
         return None
     try:
         violations = audit(cfg, manifest)

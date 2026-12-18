@@ -3,7 +3,9 @@
 
 Changed = `git diff --name-only <base>...HEAD` + `git status --porcelain`. Each path is classified
 with zmlib.classify_path (SPEC 4.1 tiers); service classes get a method-level check (base vs
-working tree) and the controller gets the controller-switch check. Exit 1 on any violation.
+working tree) and the controller gets the controller-switch check. code_checks.py then looks at the
+changed code: documents/DTOs the diff leaves unused are violations, its warnings are listed for review. Exit 1 on
+any violation.
 """
 import argparse
 import difflib
@@ -14,6 +16,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import code_checks  # noqa: E402
 import zmlib  # noqa: E402
 from inventory import extract_methods, mask_java  # noqa: E402
 
@@ -126,6 +129,23 @@ def controller_check(before, after):
     return out
 
 
+def code_findings(repo, base, paths, manifest):
+    files = {}
+    for p in paths:
+        if not p.endswith((".java", ".graphql")):
+            continue
+        before, text = file_at(repo, base, p), worktree(repo, p)
+        if text is None:  # deleted
+            added = set()
+        elif before is None:
+            added = set(range(1, text.count("\n") + 2))
+        else:
+            added = code_checks.added_lines(
+                git(repo, "diff", "--no-ext-diff", "--no-color", "-U0", base, "--", p))
+        files[p] = {"before": before, "text": text, "added": added}
+    return code_checks.check(repo, files, manifest)
+
+
 def audit(repo, base, manifest):
     paths = changed_paths(repo, base)
     service_classes = (manifest or {}).get("service_classes") or {}
@@ -157,7 +177,11 @@ def audit(repo, base, manifest):
         entry["violation"] = str(entry["tier"]).lower() != "allow"
         violations += entry["violation"]
         results.append(entry)
-    return {"base": base, "changed": len(results), "violations": violations, "paths": results}
+    findings = code_findings(repo, base, paths, manifest)
+    violations += sum(f["level"] == code_checks.ERROR for f in findings)
+    return {"base": base, "changed": len(results), "violations": violations, "paths": results,
+            "code_findings": findings,
+            "warnings": sum(f["level"] == code_checks.WARNING for f in findings)}
 
 
 def _event(**fields):
@@ -216,7 +240,8 @@ def main(argv=None):
     ep = "%s/%s" % endpoint if endpoint else None
     rep["endpoint"] = ep
     _event(event="audit_diff", endpoint=ep, decision="deny" if rep["violations"] else "allow",
-           detail="changed=%d violations=%d" % (rep["changed"], rep["violations"]))
+           detail="changed=%d violations=%d warnings=%d" % (rep["changed"], rep["violations"],
+                                                              rep["warnings"]))
     if args.json:
         print(json.dumps(rep, indent=1))
     else:
@@ -226,11 +251,14 @@ def main(argv=None):
             mark = "VIOLATION" if e["violation"] else "ok"
             lines.append("%-9s %-5s %s (%s)" % (mark, e["tier"], e["path"], e["rule"]))
             lines += ["          - %s" % p for p in e["problems"][:5] if e["violation"]]
+        for f in sorted(rep["code_findings"], key=lambda x: x["level"] == code_checks.ERROR):
+            mark = "VIOLATION" if f["level"] == code_checks.ERROR else "warning"
+            lines.append("%-9s %s:%d (%s) %s" % (mark, f["path"], f["line"], f["rule"], f["message"]))
         if len(lines) > MAX_TEXT_LINES - 1:
             lines = ["... %d earlier lines omitted (use --json)" % (len(lines) - MAX_TEXT_LINES + 2)] \
                 + lines[-(MAX_TEXT_LINES - 2):]
-        lines.append("audit %s vs %s: %d changed, %d violation(s)" % (ep or "<no endpoint>", base,
-                                                                      rep["changed"], rep["violations"]))
+        lines.append("audit %s vs %s: %d changed, %d violation(s), %d warning(s)" % (
+            ep or "<no endpoint>", base, rep["changed"], rep["violations"], rep["warnings"]))
         print("\n".join(lines))
     return zmlib.EXIT_FINDINGS if rep["violations"] else zmlib.EXIT_OK
 

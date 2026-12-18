@@ -88,7 +88,11 @@ No `@Nested` classes (surefire skips them). These tests prove wiring, not parity
    errors, then `ledger.py add-evidence --kind static --level VERIFIED --claim "check_mutation clean: <docs>" --source check_mutation.py`.
 3. `run_tests.sh <svc> -Dtest=<NewTestClasses>`. Exit 76 → request `net_build`, rerun with `--online`.
 4. `audit_diff.py --endpoint <svc>/<slug>`. Must exit 0. Violations: revert the stray change or
-   propose scope; never ask for a broader scope just to pass.
+   propose scope; never ask for a broader scope just to pass. It also fails on documents and
+   `dto/graphql` classes left without a caller, new or orphaned by the change: remove them (put the
+   old ones in the scope proposal). Keeping one needs an approved deviation `unused file approved: <path>`.
+   Warnings (`unguarded-get`, `no-error-code`, `universal-view`) do not fail it: fix each one or note
+   the legacy `file:line` that justifies it, and pass the list to the reviewer.
 
 ## 7. Record and advance
 - `ledger.py add-evidence --kind check --level VERIFIED --claim "check_variables clean: <docs>" --source "check_variables.py"`

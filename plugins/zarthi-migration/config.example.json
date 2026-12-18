@@ -11,7 +11,9 @@
   "in_scope_services": [
     "objectives",
     "requests",
-    "excel-service"
+    "excel-service",
+    "orders",
+    "cds"
   ],
   "excluded_services": [
     "microsoft-teams-integration",
@@ -38,6 +40,16 @@
     "excel-service": {
       "style": "in-place",
       "app_id_property": "excel.app.id",
+      "dto_graphql_dir": "dto/graphql"
+    },
+    "orders": {
+      "style": "in-place",
+      "app_id_property": "orders.app.id",
+      "dto_graphql_dir": "dto/graphql"
+    },
+    "cds": {
+      "style": "in-place",
+      "app_id_property": "cds.app.id",
       "dto_graphql_dir": "dto/graphql"
     }
   },

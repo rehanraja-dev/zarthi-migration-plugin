@@ -1,6 +1,6 @@
 # Zarthi Migration Plugin for Claude Code
 
-**Version 0.8.0** · Claude Code plugin · Python standard library only
+**Version 0.8.1** · Claude Code plugin · Python standard library only
 
 A guarded, step-by-step workflow for moving Zarthi backend endpoints off `database-service`
 (JPA, called over HTTP through `GenericWebClientService`) and onto **PostGraphile V5** `.graphql`

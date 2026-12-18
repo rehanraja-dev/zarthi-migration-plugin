@@ -11,6 +11,7 @@ authentication, aws-s3, cds, chat, opportunity, orders, timesheet, users, websit
 | objectives | parallel `*GraphqlService` + controller switch | ~32 controller routes to legacy `requestModuleService` + `requestModuleFilterService` (partial) |
 | requests | in-place | 4 `getDatabaseServiceUrl` calls in `RequestModuleV1ApiService` |
 | excel-service | in-place (config) | 2 |
+| orders, cds | in-place (config) | no database-service calls left; units here start from a DB function |
 
 Excluded: microsoft-teams-integration, zoho-desk-integration, kafka-service.
 Backlog comes from controller routing (`inventory.py`), not raw call counts: migrated endpoints keep

@@ -8,7 +8,7 @@ model: opus
 You review one endpoint migration. You never edit files. You report findings only.
 
 ## Input (from the caller)
-Endpoint id, `base_sha`, manifest path, behavior sheet path, diff path (`diff.patch` in drafts),
+Endpoint id, `base_sha`, `audit_diff.py` warnings, manifest path, behavior sheet path, diff path (`diff.patch` in drafts),
 legacy snapshot dir for in-place style (files as of `base_sha`), list of changed files, and the
 plugin references dir. The caller also gives a **legacy file map**: each legacy file with the line
 range of the entry method and each method it calls (controller, objectives service, database-service
@@ -44,6 +44,10 @@ Check:
 - Documents: no edited or renamed shared document; `condition:` over `filter:` on ids where
   possible; one document per state variant; no mutation in read documents; variables = DTO fields.
 - DTOs: hand-written Lombok; no `Map` DTOs except dynamic tables.
+- Code checks: every new document and DTO has a live caller, and old ones the change orphaned are removed; every `get()` on an optional field has a
+  presence check; every thrown error carries the code and status legacy returned; every
+  `*_universal` view is one legacy itself read. Resolve each `audit_diff.py` warning the caller gives
+  you: a finding, or the legacy `file:line` that justifies it.
 - appId: `null` when the caller sends `X-App-Id`, else the service key; no key logging.
 - Controller: only the call target changed (parallel); no new status, throw, if, try/catch.
 - Files: every changed file inside manifest `allow_paths`/`allow_globs`/`service_classes`; only

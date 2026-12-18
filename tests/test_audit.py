@@ -91,7 +91,7 @@ class AuditTest(unittest.TestCase):
         self.assertIn("0 changed, 0 violation", out)
 
     def test_allowed_changes_pass(self):
-        self.edit(SVC, 'return "legacy" + id;', 'return graphql(id);')
+        self.edit(SVC, 'return "legacy" + id;', 'return graphql(id, "demo-new");')
         self.edit(SVC, "    private String helper()", "    private String graphql(Long id) {\n        return \"g\";\n    }\n\n    private String helper()")
         self.edit(CTRL, "demoService.list(id)", "demoGraphqlService.list(id)")
         (self.repo / DOC).parent.mkdir(parents=True, exist_ok=True)

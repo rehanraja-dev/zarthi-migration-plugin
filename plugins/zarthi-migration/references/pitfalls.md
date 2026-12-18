@@ -32,6 +32,16 @@
   0 rows. See `zarthi/security-context.md`.
 - **Legacy error shape**: errors returned as 200 with null fields must stay that way (adapter rule).
 
+## Code review findings (PRs #3717, #3718; `audit_diff.py` checks them)
+- **Unused files**: the document and DTOs of the old function call, left behind when the migration removed
+  their last caller. The audit fails on them, and on new ones nobody uses. DTOs that only use each other are unused too.
+- **`get()` without `isPresent()`**: an optional request field that is absent throws. Check presence
+  first, then return what legacy returned for a missing value.
+- **Missing error code**: `new BusinessException(message)` has a null code. Pass the code and status
+  legacy returned.
+- **`*_universal` views** (e.g. `users_universal`) skip RLS. Read the relation legacy read: switching
+  a base table to the view, or the view to its base table, changes who can see the rows.
+
 ## Validation
 - Unit tests mock PostGraphile: wiring proof only, never parity proof.
 - psql `--csv` renders NULL as "": false mismatches. Use typed JSON.

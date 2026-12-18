@@ -96,7 +96,7 @@ script checks the gate and writes history. If it refuses, produce the missing ev
 2. Build the legacy file map from the behavior sheet's `file:line` citations: each legacy file with
    the line range of every method on the path (controller, service, database-service
    controller/service/repository/entity, `GlobalExceptionHandler`). Launch the
-   `migration-reviewer` agent with: endpoint id, manifest path, behavior sheet path, diff path,
+   `migration-reviewer` agent with: endpoint id, the `audit_diff.py` warnings, manifest path, behavior sheet path, diff path,
    legacy snapshot dir (if any), `base_sha`, changed files, and that map (keeps it near 60k tokens).
 3. Save its findings to `drafts/.../review.md`, then
    `ledger.py add-evidence --kind review --level VERIFIED --claim "review: <n> findings, <m> open" --source "migration-reviewer" --file <review.md>`.
